@@ -22,14 +22,16 @@ import colorsys
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from matplotlib.widgets import RectangleSelector
 import tkinter as tk
 from tkinter import ttk, messagebox
 from tkinter.filedialog import asksaveasfilename, askopenfilename
 
 from neclab_core import analysis as core_analysis
-from neclab_core import correlation, events, normalization, segmentation, signals, stages, variability
+from neclab_core import correlation, events, segmentation, signals, stages, variability
 from neclab_core.validation import ValidationError
 from neclab_core.project import DONE, LOADED
 from ui_tabs import add_tab
@@ -42,6 +44,16 @@ _DETECTION_MODES = {
 }
 
 _DEFAULT_THRESHOLDS = dict(variability.VARIABILITY_METHODS)
+
+# The Signals & Correlation tab (stage 6): its colors (as the Cell Signals tab's)
+# and the plots it can show, one at a time.
+_PANEL = '#ffffff'
+_CARD = '#f8fafc'
+_ACC = '#2563eb'
+_TEXT = '#1e293b'
+_SUB = '#64748b'
+_BORDER = '#e2e8f0'
+_CORR_PLOTS = ("Time series", "Correlation matrix", "Distribution of correlations", "Dendrogram")
 
 
 def default_threshold_for(name, processed_image):
@@ -160,6 +172,8 @@ class VariabilityAnalysisWindow:
         self._corr_basis = None          # the normalized signals current_corr_matrix was computed from
         self.current_method = None       # its method, for display ("Pearson")
         self.corr_window = None
+        self.corr_fig = None             # the correlation tab's figure
+        self._corr_plot_kind = _CORR_PLOTS[0]   # the plot it shows (kept when it is reopened)
         self._analyzer = core_analysis.Analyzer()   # normalization + events, each cell's peaks cached
         self._load_analysis_settings()
         self.current_fig = None
@@ -264,9 +278,7 @@ class VariabilityAnalysisWindow:
                 pass
         self.corr_window = None
         self.corr_tab = None
-        if getattr(self, 'current_corr_fig', None) is not None:
-            plt.close(self.current_corr_fig)
-        self.current_corr_fig = None
+        self.corr_fig = None
 
     def _generate_cluster_colors(self, ids):
         """Random color per cell ID, excluding red (reserved for selection)."""
@@ -912,11 +924,11 @@ class VariabilityAnalysisWindow:
         """Stages 5 and 6 follow the selection. Whenever the selected cells
         change (and the recording is loaded), their signals are extracted,
         normalized and searched for events with the last settings applied
-        in the correlation tab (or the project's), and recorded as stage 5;
+        in the Cell Signals tab (or the project's), and recorded as stage 5;
         their correlation, with the last method chosen, is recomputed and
         recorded as stage 6, and an open correlation tab is redrawn. The
         correlation is only recomputed here, when the selection changes (or
-        with a correlation button): applying another normalization doesn't.
+        when a correlation type is chosen): applying another normalization doesn't.
         Stages that are still up to date (e.g. a project just reopened,
         selection_changed=False) are left as they are. With no cells
         selected both are cleared; with a single cell there is no
@@ -938,6 +950,8 @@ class VariabilityAnalysisWindow:
         if not (need_signals or need_corr or window_open):
             return
         if not self._compute_results(corr=need_corr or not self._corr_matches_selection()):
+            if window_open:
+                self._redraw_correlation()
             return
         self._record_results(signals=need_signals, corr=need_corr)
         if window_open:
@@ -977,7 +991,6 @@ class VariabilityAnalysisWindow:
                 messagebox.showwarning("Can't Normalize", f"{e}\n\nShowing the raw signals instead.",
                                        parent=parent)
                 self.analysis_settings = raw
-                self._set_controls_from_settings()
             else:
                 self._note(f"Can't normalize ({e}): using the raw signals")
             result = self._analyzer.run(self.signals_df, raw)
@@ -991,7 +1004,6 @@ class VariabilityAnalysisWindow:
         self.events_df = result.events_df
         self.norm_description = result.description
         self.lowest_points_used = result.lowest_points_used
-        self._update_peak_label()
 
     def _compute_correlation(self):
         """Stage 6: correlation of the normalized signals (2+ cells)."""
@@ -1013,7 +1025,7 @@ class VariabilityAnalysisWindow:
         """True if the correlation shown was computed from other normalized
         signals than the current ones (another normalization was applied
         since): it is updated when the selection changes, or with a
-        correlation button."""
+        correlation type."""
         if self.current_corr_matrix is None or self.norm_df is None:
             return False
         return self._corr_basis is None or not self._corr_basis.equals(self.norm_df)
@@ -1104,123 +1116,161 @@ class VariabilityAnalysisWindow:
     # -------------------------------------------------------- correlation
 
     def use_selected_clusters(self):
-        if not self.selected_clusters:
-            messagebox.showwarning("Warning", "No cells selected", parent=self.window)
+        """Open the Signals & Correlation tab (stage 6). Cells can be added
+        to (or removed from) its Selection there too: it is the same
+        selection as in this tab."""
+        if not self._require_cells():
             return
         if not self._require_stack("The correlation analysis"):
             return
         self.show_correlation_analysis()
 
     def show_correlation_analysis(self):
-        """Window with the selected cells' signals and their correlation.
-        Only one at a time: opening it again replaces the previous one."""
+        """The Signals & Correlation tab (stage 6): the cells, the Selection
+        whose correlation is computed (the same selection as this tab's,
+        kept in sync both ways), the correlation type and one plot at a
+        time. The normalization and peaks (stage 5) are set in the Cell
+        Signals tab. Only one at a time: opening it again replaces the
+        previous one."""
         self._close_correlation_window()
         self.corr_tab = add_tab(self.notebook, f"Signals & Correlation - {self.method_name}",
                                 parent=self.window, after=self.window if self.notebook is not None else None,
                                 on_close=self._close_correlation_window)
-        corr_window = self.corr_tab.frame
-        self.corr_window = corr_window
+        self.corr_window = self.corr_tab.frame
+        self.corr_highlight = None      # cell ID highlighted in the plot (picked in the Selection list)
+        self._corr_selection_ids = []   # cell IDs of the Selection list's rows (after "(all cells)")
+        self.corr_show_peaks_var = tk.BooleanVar(value=True)
+        self.corr_show_points_var = tk.BooleanVar(value=False)
+        self.corr_plot_var = tk.StringVar(value=self._corr_plot_kind)
 
-        main_frame = tk.Frame(self.corr_tab.body)
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        def build_view(m):
+            m.add_checkbutton(label="Show peaks", variable=self.corr_show_peaks_var,
+                              command=self._draw_corr_plot)
+            m.add_checkbutton(label="Show lowest points", variable=self.corr_show_points_var,
+                              command=self._draw_corr_plot)
 
-        control_frame = tk.Frame(main_frame)
-        control_frame.pack(fill=tk.X, pady=(0, 10))
+        def build_save(m):
+            m.add_command(label="Save Plot...", command=self.save_corr_plot)
+            m.add_separator()
+            m.add_command(label="Export Time Series...", command=self.export_time_series)
+            m.add_command(label="Export Normalized Signals...", command=self.export_normalized)
+            m.add_command(label="Export Events...", command=self.export_events)
+            m.add_command(label="Export Correlation...", command=self.export_correlation)
+            m.add_command(label="Export Cells...", command=lambda: self.save_cells(only_selected=True))
+            m.add_separator()
+            m.add_command(label="Generate Report...", command=self.generate_report)
 
-        self.corr_info_label = tk.Label(control_frame, text="", font=("Arial", 12, "bold"), wraplength=1000)
-        self.corr_info_label.pack(pady=5)
+        self.corr_tab.add_menu("View", build_view)
+        self.corr_tab.add_menu("Save", build_save)
 
-        # The controls are grouped by stage, in short rows, so that they all
-        # fit in the tab (it is narrower than a separate window was).
-        def row(parent):
-            f = tk.Frame(parent)
-            f.pack(fill=tk.X, pady=2)
-            return f
+        body = self.corr_tab.body
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(1, weight=1)
 
-        # ---- Stage 5: signal processing (normalization + peak detection).
-        # The controls start from the last settings applied (or the project's).
-        proc = tk.LabelFrame(control_frame, text=" Signal processing: normalization & peak detection (stage 5) ",
-                             padx=8, pady=4)
-        proc.pack(fill=tk.X, pady=(0, 4))
-        settings = self.analysis_settings
-        method, points = settings["method"], int(settings["lowest_points"])
-        smooth, subtract = bool(settings["smooth"]), bool(settings["subtract"])
-        self._norm_keys = list(normalization.NORMALIZATION_METHODS)
-        self._norm_labels = list(normalization.NORMALIZATION_METHODS.values())
+        side = tk.Frame(body, bg=_PANEL, width=290, highlightbackground=_BORDER, highlightthickness=1)
+        side.grid(row=0, column=0, sticky='nsew', padx=(8, 0), pady=8)
+        side.grid_propagate(False)
+        side.columnconfigure(0, weight=1)
 
-        norm_frame = row(proc)
-        tk.Label(norm_frame, text="Normalization:").pack(side=tk.LEFT, padx=(0, 5))
-        self.norm_method_var = tk.StringVar(value=normalization.NORMALIZATION_METHODS[method])
-        ttk.Combobox(norm_frame, textvariable=self.norm_method_var, values=self._norm_labels,
-                     state='readonly', width=36).pack(side=tk.LEFT, padx=(0, 15))
-        tk.Label(norm_frame, text="Lowest points:").pack(side=tk.LEFT, padx=(0, 5))
-        self.norm_points_var = tk.IntVar(value=points)
-        ttk.Spinbox(norm_frame, from_=2, to=50, textvariable=self.norm_points_var,
-                    width=5).pack(side=tk.LEFT, padx=(0, 15))
-        tk.Button(norm_frame, text="Apply", command=self.apply_normalization).pack(side=tk.LEFT, padx=5)
+        def section(text, row):
+            tk.Label(side, text=text, font=('Arial', 8, 'bold'), bg=_PANEL, fg=_SUB).grid(
+                row=row, column=0, sticky='w', padx=12, pady=(10, 2))
+            tk.Frame(side, bg=_BORDER, height=1).grid(row=row + 1, column=0, sticky='ew', padx=10)
+            return row + 2
 
-        options_frame = row(proc)
-        self.norm_smooth_var = tk.BooleanVar(value=smooth)
-        tk.Checkbutton(options_frame, text="Smoothing",
-                       variable=self.norm_smooth_var).pack(side=tk.LEFT, padx=(0, 10))
-        self.norm_subtract_var = tk.BooleanVar(value=subtract)
-        tk.Checkbutton(options_frame, text="Subtract lowest-points baseline (lowest points → 0)",
-                       variable=self.norm_subtract_var).pack(side=tk.LEFT, padx=(0, 10))
-        self.norm_show_points_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(options_frame, text="Show lowest points", variable=self.norm_show_points_var,
-                       command=self._redraw_correlation).pack(side=tk.LEFT, padx=(0, 10))
+        def info(row):
+            label = tk.Label(side, text="", bg=_PANEL, fg=_SUB, font=('Arial', 8), justify='left',
+                             anchor='w', wraplength=262)
+            label.grid(row=row, column=0, sticky='ew', padx=12, pady=2)
+            return label
 
-        # Event (peak) detection on the normalized signals
-        peak_frame = row(proc)
-        tk.Label(peak_frame, text="Peaks:").pack(side=tk.LEFT, padx=(0, 5))
-        self.peak_method_var = tk.StringVar(value=settings["peak_method"])
-        peak_box = ttk.Combobox(peak_frame, textvariable=self.peak_method_var,
-                                values=[events.NO_PEAKS] + list(events.PEAK_METHODS),
-                                state='readonly', width=24)
-        peak_box.pack(side=tk.LEFT, padx=(0, 10))
-        peak_box.bind('<<ComboboxSelected>>', lambda e: self._on_peak_method_change(ask=True))
-        tk.Button(peak_frame, text="Parameters...",
-                  command=lambda: self._on_peak_method_change(ask=True)).pack(side=tk.LEFT, padx=5)
-        self.peak_show_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(peak_frame, text="Show peaks", variable=self.peak_show_var,
-                       command=self._redraw_correlation).pack(side=tk.LEFT, padx=(10, 10))
-        self.peak_info_label = tk.Label(peak_frame, text="", fg='gray')
-        self.peak_info_label.pack(side=tk.LEFT, padx=5)
+        def listbox(row, selectmode):
+            frame = tk.Frame(side, bg=_CARD, highlightbackground=_BORDER, highlightthickness=1)
+            frame.grid(row=row, column=0, sticky='nsew', padx=10, pady=(2, 4))
+            side.rowconfigure(row, weight=1)
+            frame.rowconfigure(0, weight=1)
+            frame.columnconfigure(0, weight=1)
+            scroll = tk.Scrollbar(frame, relief='flat', width=10)
+            scroll.grid(row=0, column=1, sticky='ns')
+            box = tk.Listbox(frame, yscrollcommand=scroll.set, selectmode=selectmode, height=4,
+                             exportselection=False, font=('Arial', 10), bg=_CARD, fg=_TEXT,
+                             selectbackground=_ACC, selectforeground='white', relief='flat',
+                             bd=0, highlightthickness=0, activestyle='none')
+            box.grid(row=0, column=0, sticky='nsew')
+            scroll.config(command=box.yview)
+            return box
+
+        # ---- every detected cell; the ones picked here are added to the Selection
+        row = section("CELLS", 0)
+        self.corr_cells_info = info(row)
+        row += 1
+        self.corr_cells_listbox = listbox(row, tk.EXTENDED)
+        self.corr_cells_listbox.bind('<Double-Button-1>', lambda e: self._corr_add_picked())
+        row += 1
+        buttons = tk.Frame(side, bg=_PANEL)
+        buttons.grid(row=row, column=0, sticky='ew', padx=10, pady=(0, 2))
+        row += 1
+        for i, (text, command) in enumerate((("Add ↓", self._corr_add_picked),
+                                             ("Add All", self.select_all_clusters),
+                                             ("Remove", self._corr_remove_picked),
+                                             ("Clear", self.clear_selection))):
+            buttons.columnconfigure(i, weight=1)
+            tk.Button(buttons, text=text, command=command, font=('Arial', 9), padx=2).grid(
+                row=0, column=i, sticky='ew', padx=1)
+
+        # ---- the cells correlated (the selection); one can be highlighted
+        row = section("SELECTION (STAGE 6)", row)
+        self.corr_info_label = info(row)
+        row += 1
+        self.corr_selection_listbox = listbox(row, tk.BROWSE)
+        self.corr_selection_listbox.bind('<<ListboxSelect>>', self._on_corr_highlight)
+        self.corr_selection_listbox.bind('<Delete>', lambda e: self._corr_remove_picked())
+        self.corr_selection_listbox.bind('<BackSpace>', lambda e: self._corr_remove_picked())
+        row += 1
+
+        row = section("CORRELATION (STAGE 6)", row)
+        corr_frame = tk.Frame(side, bg=_PANEL)
+        corr_frame.grid(row=row, column=0, sticky='ew', padx=10, pady=(4, 2))
+        row += 1
+        tk.Label(corr_frame, text="Type:", bg=_PANEL, fg=_TEXT, font=('Arial', 9)).grid(row=0, column=0, sticky='w')
+        self.corr_method_var = tk.StringVar(value=self.corr_method.capitalize())
+        method_box = ttk.Combobox(corr_frame, textvariable=self.corr_method_var, state='readonly', width=14,
+                                  values=[m.capitalize() for m in correlation.CORRELATION_METHODS])
+        method_box.grid(row=0, column=1, sticky='w', padx=(6, 0))
+        method_box.bind('<<ComboboxSelected>>',
+                        lambda e: self.calculate_correlation(self.corr_method_var.get()))
+        tk.Label(corr_frame, text=f"Dendrogram: {correlation.LINKAGE_DESCRIPTION}", bg=_PANEL, fg=_SUB,
+                 font=('Arial', 8), justify='left', wraplength=262).grid(
+            row=1, column=0, columnspan=2, sticky='w', pady=(2, 0))
+
+        row = section("PLOT", row)
+        plot_box = ttk.Combobox(side, textvariable=self.corr_plot_var, values=list(_CORR_PLOTS),
+                                state='readonly', width=34)
+        plot_box.grid(row=row, column=0, sticky='ew', padx=10, pady=(4, 2))
+        plot_box.bind('<<ComboboxSelected>>', lambda e: self._on_corr_plot_kind())
+        row += 1
+
+        tk.Label(side, text="Normalization and peaks (stage 5) are set in the Cell Signals tab.",
+                 bg=_PANEL, fg=_SUB, font=('Arial', 8), justify='left', wraplength=262).grid(
+            row=row, column=0, sticky='ew', padx=12, pady=(8, 2))
+        row += 1
         if self.on_open_cell_view is not None:
-            cell_view_frame = row(proc)
-            tk.Button(cell_view_frame, text="Per-Cell View",
-                      command=self.on_open_cell_view).pack(side=tk.LEFT, padx=(0, 10))
-            tk.Label(cell_view_frame, fg='gray',
-                     text="each cell on its own: raw and processed signal with its peaks").pack(side=tk.LEFT)
+            tk.Button(side, text="Open Cell Signals (stage 5)", command=self.on_open_cell_view,
+                      font=('Arial', 9)).grid(row=row, column=0, sticky='ew', padx=10, pady=(0, 10))
 
-        # ---- Stage 6: correlation, and the exports
-        corr_box = tk.LabelFrame(control_frame, text=" Correlation (stage 6) & export ", padx=8, pady=4)
-        corr_box.pack(fill=tk.X, pady=(0, 4))
-        corr_button_frame = row(corr_box)
-        tk.Label(corr_button_frame, text="Correlation Type:").pack(side=tk.LEFT, padx=(0, 10))
-        for method in correlation.CORRELATION_METHODS:
-            tk.Button(corr_button_frame, text=method.capitalize(),
-                      command=lambda m=method: self.calculate_correlation(m)).pack(side=tk.LEFT, padx=5)
-        tk.Label(corr_button_frame, text=f"Dendrogram: {correlation.LINKAGE_DESCRIPTION}",
-                 fg='gray').pack(side=tk.LEFT, padx=15)
-
-        export_frame = row(corr_box)
-        tk.Label(export_frame, text="Export:").pack(side=tk.LEFT, padx=(0, 10))
-        for text, command in (("Time Series", self.export_time_series),
-                              ("Normalized", self.export_normalized),
-                              ("Events", self.export_events),
-                              ("Correlation", self.export_correlation),
-                              ("Cells", lambda: self.save_cells(only_selected=True)),
-                              ("Generate Report", self.generate_report)):
-            tk.Button(export_frame, text=text, command=command).pack(side=tk.LEFT, padx=4)
-
-        self.corr_viz_frame = tk.Frame(main_frame)
-        self.corr_viz_frame.pack(fill=tk.BOTH, expand=True)
+        plot = tk.Frame(body, bg=_PANEL, highlightbackground=_BORDER, highlightthickness=1)
+        plot.grid(row=0, column=1, sticky='nsew', padx=8, pady=8)
+        self.corr_fig = Figure(figsize=(9, 7))
+        self.corr_canvas = FigureCanvasTkAgg(self.corr_fig, master=plot)
+        toolbar = NavigationToolbar2Tk(self.corr_canvas, plot, pack_toolbar=False)
+        toolbar.update()
+        toolbar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.corr_canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
         # Stages 5-6 normally already follow the selection: compute stage 5
         # in memory for the plots (recording it only if it doesn't match),
         # and show the existing correlation rather than recomputing it.
-        if self._compute_results(interactive=True, corr=False):
+        if self.selected_clusters and self._compute_results(interactive=True, corr=False):
             if self.project is not None and not self._signals_stage_matches():
                 self._record_results(signals=True, corr=False)
             self._correlation_for_view()
@@ -1230,120 +1280,154 @@ class VariabilityAnalysisWindow:
     def cluster_labels(self):
         return [f"Cell {signals.parse_cell_column(c)}" for c in self.signals_df.columns]
 
-    # ---- normalization & events (stage 5): the window's controls
-
     def _corr_window_open(self):
         try:
             return self.corr_window is not None and bool(self.corr_window.winfo_exists())
         except tk.TclError:
             return False
 
-    def _read_controls(self):
-        """Settings from the correlation window's controls into
-        self.analysis_settings (on Apply or when a peak method is chosen)."""
+    # ---- the tab's lists: the selection, kept in sync with this tab's
+
+    def _selection_changed(self):
+        """The selection was changed from the correlation tab: update this
+        tab (and so stages 5-6 and the correlation tab) as a click here would."""
+        self.update_cluster_colors()
+        self.update_selection_list()
+
+    def _corr_add_picked(self):
+        """Add the cells picked in the Cells list to the selection."""
         if not self._corr_window_open():
             return
-        label = self.norm_method_var.get()
-        method = self._norm_keys[self._norm_labels.index(label)] if label in self._norm_labels else "none"
-        try:
-            points = int(self.norm_points_var.get())
-        except (tk.TclError, ValueError):
-            points = 0
-        if points < 2:
-            points = normalization.DEFAULT_LOWEST_POINTS
-        peak_method = self.peak_method_var.get()
-        if peak_method not in events.PEAK_METHODS:
-            peak_method = events.NO_PEAKS
-        self.analysis_settings = {
-            "method": method, "lowest_points": points,
-            "smooth": bool(self.norm_smooth_var.get()), "subtract": bool(self.norm_subtract_var.get()),
-            "peak_method": peak_method, "peak_params": dict(self.peak_params.get(peak_method, {})),
-        }
+        ids = self.cell_id_list
+        new = [ids[i] for i in self.corr_cells_listbox.curselection()
+               if i < len(ids) and ids[i] not in self.selected_clusters]
+        if not new:
+            return
+        self.selected_clusters.extend(new)
+        self._selection_changed()
 
-    def _set_controls_from_settings(self):
+    def _corr_remove_picked(self):
+        """Remove the cell picked in the Selection list from the selection,
+        or, if none is picked there, the cells picked in the Cells list."""
         if not self._corr_window_open():
             return
-        s = self.analysis_settings
-        self.norm_method_var.set(normalization.NORMALIZATION_METHODS[s["method"]])
-        self.norm_points_var.set(int(s["lowest_points"]))
-        self.norm_smooth_var.set(bool(s["smooth"]))
-        self.norm_subtract_var.set(bool(s["subtract"]))
-        self.peak_method_var.set(s["peak_method"])
-
-    def _on_peak_method_change(self, ask=False):
-        """A peak method was chosen (or Parameters... clicked): ask for its
-        parameters, then detect the events (stage 5)."""
-        method = self.peak_method_var.get()
-        if method in events.PEAK_METHODS and (ask or method not in self.peak_params):
-            from peak_functions import show_parameter_dialog
-            title, specs = events.PEAK_METHODS[method]
-            current = {**events.default_params(method), **self.peak_params.get(method, {})}
-            specs = [{**spec, 'default': current[spec['key']]} for spec in specs]
-            new_params = show_parameter_dialog(self.corr_window, title, specs)
-            if new_params:
-                self.peak_params[method] = new_params
-            elif method not in self.peak_params:   # cancelled before ever choosing parameters
-                self.peak_method_var.set(self.analysis_settings["peak_method"])
-                return
-        self.apply_normalization()
-
-    def _update_peak_label(self):
-        label = getattr(self, 'peak_info_label', None)
-        if label is None or not self._corr_window_open():
-            return
-        if self.events_df is None:
-            label.config(text="")
+        picked = self.corr_selection_listbox.curselection()
+        if picked and 0 < picked[0] <= len(self._corr_selection_ids):
+            remove = [self._corr_selection_ids[picked[0] - 1]]
         else:
-            n_cells = self.events_df["cell_id"].nunique() if len(self.events_df) else 0
-            label.config(text=f"{len(self.events_df)} peaks in {n_cells} of {self.norm_df.shape[1]} cells")
-
-    def export_events(self):
-        """Save the detected peaks (stage 5 events format)."""
-        if self.events_df is None:
-            messagebox.showwarning("No Events", "Choose a peak method (Peaks) first.",
-                                   parent=self.corr_window if self._corr_window_open() else self.window)
+            ids = self.cell_id_list
+            remove = [ids[i] for i in self.corr_cells_listbox.curselection() if i < len(ids)]
+        remove = [cid for cid in remove if cid in self.selected_clusters]
+        if not remove:
             return
-        self._save("events", self.events_df, "Export Events", initialfile="events.csv")
+        for cid in remove:
+            self.selected_clusters.remove(cid)
+        self._selection_changed()
+
+    def _on_corr_highlight(self, _event=None):
+        picked = self.corr_selection_listbox.curselection()
+        cid = None
+        if picked and 0 < picked[0] <= len(self._corr_selection_ids):
+            cid = self._corr_selection_ids[picked[0] - 1]
+        if cid != self.corr_highlight:
+            self.corr_highlight = cid
+            self._draw_corr_plot()
+
+    def _on_corr_plot_kind(self):
+        self._corr_plot_kind = self.corr_plot_var.get()
+        self._draw_corr_plot()
+
+    def _corr_peak_counts(self):
+        """{cell ID: number of peaks}, or None without a peak method."""
+        if self.events_df is None:
+            return None
+        if not len(self.events_df):
+            return {}
+        return {int(k): int(v) for k, v in self.events_df["cell_id"].value_counts().items()}
+
+    def _refresh_corr_lists(self):
+        """Fill the Cells and Selection lists from the current cells and
+        selection, keeping what is picked in them."""
+        ids = self.cell_id_list
+        selected = self._selected_sorted()
+        in_selection = set(selected)
+        counts = self._corr_peak_counts()
+
+        cells = self.corr_cells_listbox
+        picked = {ids[i] for i in cells.curselection() if i < len(ids)} if cells.size() == len(ids) else set()
+        cells.delete(0, tk.END)
+        for i, cid in enumerate(ids):
+            cells.insert(tk.END, f"Cell {cid}  ({len(self.cell_pix[cid])} px)"
+                                 + ("   ✓" if cid in in_selection else ""))
+            if cid in in_selection:
+                cells.itemconfig(i, fg=_SUB)
+            if cid in picked:
+                cells.selection_set(i)
+        self.corr_cells_info.config(text=f"{len(ids)} cells detected · {len(selected)} in the selection "
+                                         "(double-click or Add ↓ to add)")
+
+        if self.corr_highlight not in in_selection:
+            self.corr_highlight = None
+        self._corr_selection_ids = selected
+        box = self.corr_selection_listbox
+        box.delete(0, tk.END)
+        box.insert(tk.END, "(all cells)")
+        for cid in selected:
+            text = f"Cell {cid}"
+            if counts is not None:
+                n = counts.get(cid, 0)
+                text += f"   ·  {n} peak{'s' if n != 1 else ''}"
+            box.insert(tk.END, text)
+        index = 0 if self.corr_highlight is None else selected.index(self.corr_highlight) + 1
+        box.selection_set(index)
+        box.see(index)
+
+    def _corr_info_text(self):
+        n = len(self.selected_clusters)
+        if self.signals_df is None or self.norm_df is None or n == 0:
+            return "No cells in the selection.", False
+        lines = [f"{n} cell{'s' if n != 1 else ''} · {len(self.norm_df)} frames · {self.norm_description}"]
+        if self.events_df is not None:
+            lines.append(f"{len(self.events_df)} peaks ({self.analysis_result.settings['peak_method']})")
+        else:
+            lines.append("No peak method chosen")
+        if self.current_corr_matrix is not None:
+            lines.append(f"{self.current_method} correlation · click a cell to highlight it")
+        else:
+            lines.append("Add at least 2 cells for a correlation")
+        stale = self.corr_is_stale
+        if stale:
+            lines.append("Correlation not updated for this normalization: it updates when the "
+                         "selection changes, or choose the correlation type again.")
+        return "\n".join(lines), stale
 
     def _redraw_correlation(self):
-        """Redraw the correlation window from the results in memory (after
-        a selection change, Apply, a correlation button, or toggling
-        'Show lowest points' / 'Show peaks')."""
+        """Refresh the correlation tab from the results in memory (after a
+        selection change, new stage 5 settings or a correlation type)."""
         if not self._corr_window_open():
             return
-        n = len(self.selected_clusters)
-        text = f"Analyzing correlations between {n} selected cells"
-        if self.corr_is_stale:
-            text += ("  —  correlation not updated for this normalization: it updates when the "
-                     "selection changes, or click a correlation type")
-        self.corr_info_label.config(text=text, fg='#b45309' if self.corr_is_stale else 'black')
-        self._update_peak_label()
-        if self.signals_df is None or self.norm_df is None or self.norm_df.shape[1] == 0:
-            for widget in self.corr_viz_frame.winfo_children():
-                widget.destroy()
-            if getattr(self, 'current_corr_fig', None) is not None:
-                plt.close(self.current_corr_fig)
-                self.current_corr_fig = None
-            tk.Label(self.corr_viz_frame, fg='gray', font=("Arial", 12),
-                     text="No cells selected.\n\nSelect cells in the cell detection tab "
-                          "(click, drag or Select All): this tab follows the selection.").pack(expand=True)
-            return
-        if self.current_corr_matrix is not None:
-            self.update_correlation_display(self.current_corr_matrix, self.current_method)
-        else:
-            self.show_initial_time_series()
+        self._refresh_corr_lists()
+        text, stale = self._corr_info_text()
+        self.corr_info_label.config(text=text, fg='#b45309' if stale else _SUB)
+        self.corr_method_var.set(self.corr_method.capitalize())
+        self._draw_corr_plot()
 
-    def apply_normalization(self):
-        """Apply the tab's normalization and peak settings: recompute and
-        record stage 5. The correlation (stage 6) isn't recomputed: that
-        happens when the selection changes, or with a correlation button.
-        If the normalized signals didn't change (e.g. only the peaks did),
-        the correlation still holds and is recorded again so it stays up
-        to date; otherwise it is shown as not updated, and stage 6 is out
-        of date."""
-        if self.signals_df is None:
+    def apply_settings(self, settings):
+        """Use these normalization and peak settings (see
+        neclab_core.analysis.DEFAULT_SETTINGS) from now on, as chosen in
+        the Cell Signals tab: recompute and record stage 5. The correlation
+        (stage 6) isn't recomputed: that happens when the selection
+        changes, or when a correlation type is chosen. If the normalized
+        signals didn't change (e.g. only the peaks did), the correlation
+        still holds and is recorded again so it stays up to date; otherwise
+        it is shown as not updated, and stage 6 is out of date."""
+        settings = {**core_analysis.DEFAULT_SETTINGS, **settings}
+        if settings["peak_method"] in events.PEAK_METHODS:
+            self.peak_params[settings["peak_method"]] = dict(settings.get("peak_params") or {})
+        self.analysis_settings = settings
+        if self.signals_df is None and not (self.selected_clusters and self._compute_results(
+                interactive=True, corr=False)):
             return
-        self._read_controls()
         self._process_settings()
 
     def owns_signals_stage(self):
@@ -1355,41 +1439,95 @@ class VariabilityAnalysisWindow:
         rec = self.project.get("signals")
         return rec is not None and list(rec.params.get("cells") or []) == self._selected_sorted()
 
-    def apply_settings(self, settings):
-        """Use these normalization and peak settings (see
-        neclab_core.analysis.DEFAULT_SETTINGS) from now on, e.g. chosen in
-        the Cell Signals tab: as Apply in the correlation tab, whose
-        controls are updated to match."""
-        settings = {**core_analysis.DEFAULT_SETTINGS, **settings}
-        if settings["peak_method"] in events.PEAK_METHODS:
-            self.peak_params[settings["peak_method"]] = dict(settings.get("peak_params") or {})
-        self.analysis_settings = settings
-        self._set_controls_from_settings()
-        if self.signals_df is None and not (self.selected_clusters and self._compute_results(
-                interactive=True, corr=False)):
-            return
-        self._process_settings()
-
     def _process_settings(self):
         """Recompute stage 5 with self.analysis_settings and record it (see
-        apply_normalization)."""
+        apply_settings)."""
         self._run_analysis(interactive=True)
         self._record_results(signals=True, corr=False)
         if self.current_corr_matrix is not None and not self.corr_is_stale:
             self._record_results(signals=False, corr=True)
         self._redraw_correlation()
 
+    def export_events(self):
+        """Save the detected peaks (stage 5 events format)."""
+        if self.events_df is None:
+            messagebox.showwarning("No Events", "Choose a peak method in the Cell Signals tab first.",
+                                   parent=self.corr_window if self._corr_window_open() else self.window)
+            return
+        self._save("events", self.events_df, "Export Events", initialfile="events.csv")
+
+    def calculate_correlation(self, method):
+        """A correlation type was chosen: use `method` from now on (also
+        when the selection changes), record stage 6 and redraw."""
+        if self.norm_df is None or self.norm_df.shape[1] < 2:
+            messagebox.showwarning("Warning", "You need at least 2 cells in the selection",
+                                   parent=self.corr_window if self._corr_window_open() else self.window)
+            if self._corr_window_open():
+                self.corr_method_var.set(self.corr_method.capitalize())
+            return
+        self.corr_method = method.lower()
+        self._compute_correlation()
+        self._record_results(signals=False, corr=True)
+        self._redraw_correlation()
+
+    # ---- the plot (one at a time, chosen in the tab's Plot list)
+
+    def _corr_highlight_column(self, columns):
+        col = None if self.corr_highlight is None else signals.cell_column(self.corr_highlight)
+        return col if col in [str(c) for c in columns] else None
+
+    def _draw_corr_plot(self):
+        if not self._corr_window_open():
+            return
+        fig = self.corr_fig
+        fig.clear()
+
+        def message(text):
+            ax = fig.add_subplot(111)
+            ax.axis('off')
+            ax.text(0.5, 0.5, text, ha='center', va='center', fontsize=11, color='gray',
+                    transform=ax.transAxes)
+
+        kind = self.corr_plot_var.get()
+        if self.signals_df is None or self.norm_df is None or self.norm_df.shape[1] == 0:
+            message("No cells in the selection.\n\nAdd cells with the lists on the left, or select them in "
+                    "the cell detection tab\n(click, drag or Select All): both stay in sync.")
+        elif kind == _CORR_PLOTS[0]:
+            self._plot_signals(fig.add_subplot(111))
+        elif self.current_corr_matrix is None:
+            message(f"{kind}\n\nAdd at least 2 cells to the selection for a correlation.")
+        elif kind == _CORR_PLOTS[1]:
+            self._plot_corr_matrix(fig, fig.add_subplot(111), self.current_corr_matrix,
+                                   f'Correlation Matrix ({self.current_method})')
+        elif kind == _CORR_PLOTS[2]:
+            self._plot_corr_distribution(fig.add_subplot(111), self.current_corr_matrix)
+        else:
+            self._plot_dendrogram(fig.add_subplot(111), self.current_corr_matrix)
+        for ax in fig.axes:         # the same text sizes as the Cell Signals tab
+            ax.tick_params(labelsize=8)
+            ax.xaxis.label.set_size(9)
+            ax.yaxis.label.set_size(9)
+        try:
+            fig.tight_layout()
+        except Exception:       # e.g. a figure too small to fit its labels
+            pass
+        self.corr_canvas.draw_idle()
+
     def _plot_signals(self, ax):
-        show_points = bool(getattr(self, 'norm_show_points_var', None) and self.norm_show_points_var.get())
+        show_points = bool(self.corr_show_points_var.get())
         points_used = getattr(self, 'lowest_points_used', {}) if show_points else {}
         points_labelled = False
-        show_peaks = self.events_df is not None and bool(
-            getattr(self, 'peak_show_var', None) is None or self.peak_show_var.get())
+        show_peaks = self.events_df is not None and bool(self.corr_show_peaks_var.get())
         peaks = events.events_by_column(self.events_df, self.norm_df.columns) if show_peaks else {}
         peaks_labelled = False
+        highlight = self._corr_highlight_column(self.norm_df.columns)
         for col, label in zip(self.norm_df.columns, self.cluster_labels):
             values = self.norm_df[col].to_numpy()
-            line, = ax.plot(values, label=label, alpha=0.8)
+            emphasized = highlight is None or col == highlight
+            line, = ax.plot(values, label=label, alpha=0.85 if emphasized else 0.15,
+                            linewidth=1.8 if col == highlight else 1.0, zorder=3 if emphasized else 1)
+            if not emphasized:
+                continue
             px = points_used.get(col)
             if px is not None and len(px):
                 ax.scatter(px, values[px], s=28, color=line.get_color(), edgecolors='black', linewidths=0.6,
@@ -1403,87 +1541,94 @@ class VariabilityAnalysisWindow:
         title = f'Time Series of Selected Cells ({self.norm_description})'
         if self.events_df is not None:
             title += f' - {len(self.events_df)} peaks ({self.analysis_result.settings["peak_method"]})'
-        ax.set_title(title)
+        ax.set_title(title, fontsize=10)
         ax.set_xlabel('Frame')
         ax.set_ylabel('Average Intensity' if self.norm_description == "raw" else 'Normalized value')
         ax.grid(True, alpha=0.3)
+        n = self.norm_df.shape[1]
+        if n <= 30:
+            ax.legend(fontsize=7, loc='upper right', ncol=1 if n <= 10 else 2, framealpha=0.8)
 
-    def _plot_corr_matrix(self, ax, corr_matrix, title):
-        labels = self.cluster_labels
+    @staticmethod
+    def _corr_labels(corr_matrix):
+        return [f"Cell {signals.parse_cell_column(c)}" for c in corr_matrix.columns]
+
+    def _plot_corr_matrix(self, fig, ax, corr_matrix, title):
+        labels = self._corr_labels(corr_matrix)
+        n = len(labels)
         im = ax.imshow(corr_matrix.values, cmap='RdBu', vmin=-1, vmax=1)
-        ax.set_xticks(range(len(labels)))
-        ax.set_yticks(range(len(labels)))
-        ax.set_xticklabels(labels, rotation=45)
+        ax.set_xticks(range(n))
+        ax.set_yticks(range(n))
+        ax.set_xticklabels(labels, rotation=45, ha='right')
         ax.set_yticklabels(labels)
-        ax.set_title(title)
-        for i in range(len(labels)):
-            for j in range(len(labels)):
-                ax.text(j, i, f'{corr_matrix.iloc[i, j]:.2f}',
-                        ha="center", va="center", color="black", fontweight="bold")
-        plt.colorbar(im, ax=ax)
+        ax.set_title(title, fontsize=10)
+        if n <= 20:
+            for i in range(n):
+                for j in range(n):
+                    ax.text(j, i, f'{corr_matrix.iloc[i, j]:.2f}', ha="center", va="center",
+                            color="black", fontweight="bold", fontsize=8 if n <= 10 else 6)
+        highlight = self._corr_highlight_column(corr_matrix.columns)
+        if highlight is not None:
+            k = [str(c) for c in corr_matrix.columns].index(highlight)
+            for rect in (Rectangle((-0.5, k - 0.5), n, 1), Rectangle((k - 0.5, -0.5), 1, n)):
+                rect.set(fill=False, edgecolor='gold', linewidth=2.5, zorder=5)
+                ax.add_patch(rect)
+            for ticks in (ax.get_xticklabels(), ax.get_yticklabels()):
+                ticks[k].set_color('crimson')
+                ticks[k].set_fontweight('bold')
+        fig.colorbar(im, ax=ax)
 
-    def _show_corr_figure(self, fig):
-        for widget in self.corr_viz_frame.winfo_children():
-            widget.destroy()
-        if getattr(self, 'current_corr_fig', None) is not None:
-            plt.close(self.current_corr_fig)
-        plt.tight_layout()
-        canvas = FigureCanvasTkAgg(fig, master=self.corr_viz_frame)
-        canvas.draw()
-        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
-        self.current_corr_fig = fig
-
-    def show_initial_time_series(self):
-        """Signals of the selected cells, when there are too few for a correlation."""
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8))
-        self._plot_signals(ax1)
-        ax1.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
-        ax2.text(0.5, 0.5, 'Select at least 2 cells\nfor correlation analysis',
-                 ha='center', va='center', transform=ax2.transAxes)
-        ax2.set_title('Correlation Matrix')
-        self._show_corr_figure(fig)
-
-    def calculate_correlation(self, method):
-        """A correlation button: use `method` from now on (also when the
-        selection changes), record stage 6 and redraw."""
-        if self.norm_df is None or self.norm_df.shape[1] < 2:
-            messagebox.showwarning("Warning", "You need at least 2 selected cells",
-                                   parent=self.corr_window if self._corr_window_open() else self.window)
-            return
-        self.corr_method = method.lower()
-        self._compute_correlation()
-        self._record_results(signals=False, corr=True)
-        self._redraw_correlation()
-
-    def update_correlation_display(self, corr_matrix, method_name):
-        """Signals, correlation matrix, histogram of correlations, dendrogram."""
-        from scipy.cluster.hierarchy import dendrogram
-
-        fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(14, 10))
-
-        self._plot_signals(ax1)
-        ax1.legend()
-
-        self._plot_corr_matrix(ax2, corr_matrix, f'Correlation Matrix ({method_name})')
-
+    def _plot_corr_distribution(self, ax, corr_matrix):
         values = corr_matrix.values[np.triu_indices_from(corr_matrix.values, k=1)]
-        ax3.hist(values, bins=20, alpha=0.7, color='skyblue', edgecolor='black')
-        ax3.set_title('Distribution of Correlations')
-        ax3.set_xlabel('Correlation Value')
-        ax3.set_ylabel('Frequency')
-        ax3.grid(True, alpha=0.3)
+        bins = np.histogram_bin_edges(values, bins=20)
+        ax.hist(values, bins=bins, alpha=0.7, color='skyblue', edgecolor='black', label='All pairs')
+        highlight = self._corr_highlight_column(corr_matrix.columns)
+        if highlight is not None:
+            k = [str(c) for c in corr_matrix.columns].index(highlight)
+            own = np.delete(corr_matrix.values[k], k)
+            ax.hist(own, bins=bins, alpha=0.6, color='crimson', edgecolor='black',
+                    label=f'Pairs with {self._corr_labels(corr_matrix)[k]}')
+            ax.legend(fontsize=7)
+        ax.set_title(f'Distribution of Correlations ({self.current_method})', fontsize=10)
+        ax.set_xlabel('Correlation Value')
+        ax.set_ylabel('Frequency')
+        ax.grid(True, alpha=0.3)
 
+    def _plot_dendrogram(self, ax, corr_matrix):
+        from scipy.cluster.hierarchy import dendrogram
+        labels = self._corr_labels(corr_matrix)
         try:
-            dendrogram(correlation.cluster_linkage(corr_matrix), labels=self.cluster_labels, ax=ax4)
-            ax4.set_title(f'Cell Dendrogram ({correlation.LINKAGE_DESCRIPTION})')
-            ax4.set_xlabel('Cells')
-            ax4.set_ylabel('Distance')
+            dendrogram(correlation.cluster_linkage(corr_matrix), labels=labels, ax=ax,
+                       leaf_rotation=90 if len(labels) > 12 else 0)
         except ValueError as e:
-            ax4.text(0.5, 0.5, f"Can't build the dendrogram:\n{e}", ha='center', va='center',
-                     transform=ax4.transAxes, wrap=True)
-            ax4.set_title('Dendrogram')
+            ax.axis('off')
+            ax.text(0.5, 0.5, f"Can't build the dendrogram:\n{e}", ha='center', va='center',
+                    transform=ax.transAxes, wrap=True)
+            ax.set_title('Dendrogram', fontsize=10)
+            return
+        highlight = self._corr_highlight_column(corr_matrix.columns)
+        if highlight is not None:
+            name = labels[[str(c) for c in corr_matrix.columns].index(highlight)]
+            for tick in ax.get_xticklabels():
+                if tick.get_text() == name:
+                    tick.set_color('crimson')
+                    tick.set_fontweight('bold')
+        ax.set_title(f'Cell Dendrogram ({self.current_method}, {correlation.LINKAGE_DESCRIPTION})', fontsize=10)
+        ax.set_xlabel('Cells')
+        ax.set_ylabel('Distance')
 
-        self._show_corr_figure(fig)
+    def save_corr_plot(self):
+        """Save the plot shown in the correlation tab."""
+        if not self._corr_window_open():
+            return
+        kind = self.corr_plot_var.get().lower().replace(" ", "_")
+        filename = asksaveasfilename(
+            parent=self.corr_window, title="Save Plot",
+            initialfile=f'{self.method_name.replace(" ", "_")}_{kind}.png', defaultextension=".png",
+            filetypes=[("PNG files", "*.png"), ("PDF files", "*.pdf"), ("SVG files", "*.svg"),
+                       ("EPS files", "*.eps"), ("All Files", "*.*")])
+        if filename:
+            self.corr_fig.savefig(filename, dpi=300, bbox_inches='tight')
 
     def export_time_series(self):
         """Save the selected cells' signals (shared NecLab signals format)."""

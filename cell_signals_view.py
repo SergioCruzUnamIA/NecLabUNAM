@@ -207,8 +207,8 @@ class CellSignalsView:
                                       relief='flat', padx=10, pady=3)
         self.apply_button.grid(row=row, column=0, sticky='ew', padx=10, pady=(8, 2))
         row += 1
-        tk.Label(side, text="Recomputes stage 5 for every cell (the same settings as the "
-                            "Signals & Correlation tab).",
+        tk.Label(side, text="Recomputes stage 5 for every cell (the Signals & Correlation "
+                            "tab follows it).",
                  bg=_PANEL, fg=_SUB, font=('Arial', 8), justify='left', wraplength=262).grid(
             row=row, column=0, sticky='ew', padx=12, pady=(0, 10))
 
