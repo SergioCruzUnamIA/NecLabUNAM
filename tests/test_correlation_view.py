@@ -1,0 +1,157 @@
+"""Tests for the Signals & Correlation tab (stage 6) of the cell detection
+view: its Cells / Selection lists (kept in sync with the detection tab's
+selection), the highlighted cell and the plot chosen in its Plot list.
+They need Tk and a display (e.g. xvfb-run python -m pytest tests) and are
+skipped otherwise. Run with:  python -m pytest tests"""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+tk = pytest.importorskip("tkinter")
+import matplotlib  # noqa: E402
+
+matplotlib.use("TkAgg")
+
+from neclab_core import analysis  # noqa: E402
+from neclab_core.project import Project  # noqa: E402
+
+
+@pytest.fixture
+def root():
+    try:
+        r = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    r.withdraw()
+    yield r
+    r.destroy()
+
+
+def _recording_and_cells(n_cells=5, frames=200):
+    """A recording whose cells (2x2 squares, IDs 1..n) blink with
+    different phases, and its label image."""
+    rng = np.random.default_rng(0)
+    labels = np.zeros((10, 4 * n_cells), dtype=np.int32)
+    stack = np.full((frames, 10, 4 * n_cells), 100.0)
+    t = np.arange(frames)
+    for k in range(n_cells):
+        labels[4:6, 4 * k:4 * k + 2] = k + 1
+        signal = 100 + 50 * np.sin(t / 10.0 + k) + rng.normal(0, 2, frames)
+        stack[:, 4:6, 4 * k:4 * k + 2] = signal[:, None, None]
+    return stack, labels
+
+
+def _window(root):
+    from tkinter import ttk
+    from variability_functions import open_detection_window
+    notebook = ttk.Notebook(root)
+    notebook.pack()
+    stack, labels = _recording_and_cells()
+    project = Project()
+    win = open_detection_window(root, stack=stack, labels=labels, project=project, notebook=notebook)
+    return win, project
+
+
+def _pick(listbox, *indices):
+    listbox.selection_clear(0, tk.END)
+    for i in indices:
+        listbox.selection_set(i)
+
+
+def test_lists_follow_the_selection_both_ways(root):
+    win, project = _window(root)
+    win.selected_clusters = [1, 2]
+    win.update_selection_list()
+    win.use_selected_clusters()
+    assert win._corr_window_open()
+
+    # Selection list: "(all cells)" then the selected cells; Cells list: every cell.
+    sel = win.corr_selection_listbox
+    assert sel.get(0) == "(all cells)"
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2"]
+    assert win.corr_cells_listbox.size() == 5
+    assert win.corr_cells_listbox.get(0).endswith("✓")
+    assert not win.corr_cells_listbox.get(2).endswith("✓")
+    assert list(win.current_corr_matrix.columns) == ["cell_1", "cell_2"]
+
+    # Adding from the correlation tab changes the detection tab's selection and stages 5-6.
+    _pick(win.corr_cells_listbox, 3, 4)
+    win._corr_add_picked()
+    assert sorted(win.selected_clusters) == [1, 2, 4, 5]
+    assert win.selected_listbox.size() == 4
+    assert list(win.current_corr_matrix.columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+    assert project.get("signals").params["cells"] == [1, 2, 4, 5]
+    assert list(project.data("correlation").columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+
+    # Removing the cell picked in the Selection list.
+    _pick(sel, 2)                          # Cell 2
+    win._corr_remove_picked()
+    assert sorted(win.selected_clusters) == [1, 4, 5]
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 4", "Cell 5"]
+
+    # A selection change in the detection tab shows up in the correlation tab.
+    win.selected_clusters.append(3)
+    win.update_selection_list()
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 3", "Cell 4", "Cell 5"]
+
+    win.clear_selection()
+    assert sel.size() == 1 and win.current_corr_matrix is None
+    win.select_all_clusters()
+    assert sel.size() == 6
+    assert win.corr_fig is not None
+    win._on_window_close()
+
+
+def test_one_plot_at_a_time_with_the_highlighted_cell(root):
+    win, _project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+
+    for kind in ("Time series", "Correlation matrix", "Distribution of correlations", "Dendrogram"):
+        win.corr_plot_var.set(kind)
+        win._on_corr_plot_kind()
+        axes = [ax for ax in win.corr_fig.axes if ax.get_label() != '<colorbar>']
+        assert len(axes) == 1, kind
+        assert axes[0].get_title()
+
+    # Highlight cell 3 (row 3 of the Selection list: after "(all cells)").
+    _pick(win.corr_selection_listbox, 3)
+    win._on_corr_highlight()
+    assert win.corr_highlight == 3
+    win.corr_plot_var.set("Time series")
+    win._on_corr_plot_kind()
+    ax = win.corr_fig.axes[0]
+    widths = {line.get_label(): line.get_linewidth() for line in ax.get_lines()}
+    assert widths["Cell 3"] > widths["Cell 1"]
+    win.corr_plot_var.set("Dendrogram")
+    win._on_corr_plot_kind()
+    red = [t.get_text() for t in win.corr_fig.axes[0].get_xticklabels() if t.get_color() == 'crimson']
+    assert red == ["Cell 3"]
+
+    # The highlight goes when the cell leaves the selection; the plot kind stays when reopened.
+    win.selected_clusters.remove(3)
+    win.update_selection_list()
+    assert win.corr_highlight is None
+    win.use_selected_clusters()
+    assert win.corr_plot_var.get() == "Dendrogram"
+    win._on_window_close()
+
+
+def test_stage5_settings_come_from_outside(root):
+    """The tab has no normalization / peak controls: settings applied from
+    the Cell Signals tab (apply_settings) are used and shown."""
+    win, project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+    assert not hasattr(win, "norm_method_var") and not hasattr(win, "peak_method_var")
+    win.apply_settings({**analysis.DEFAULT_SETTINGS, "peak_method": "Peak Caller"})
+    assert win.events_df is not None
+    assert "peaks (Peak Caller)" in win.corr_info_label.cget("text")
+    assert "peak" in win.corr_selection_listbox.get(1)
+    assert project.get("signals").params["peak_method"] == "Peak Caller"
+    win._on_window_close()

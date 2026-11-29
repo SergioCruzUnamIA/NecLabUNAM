@@ -3620,7 +3620,7 @@ class NecLabApp:
         "cells": "Detected in the cell detection tab from a map or a mask, or open saved cells / ImageJ ROIs.",
         "signals": "Needs cells (stage 4) and the recording (stage 0): extracted, normalized and searched "
                    "for events automatically for the cells you select (Select All, click or drag), with the "
-                   "settings last applied in the Signals & Correlation or Cell Signals tab; or open a "
+                   "settings last applied in the Cell Signals tab; or open a "
                    "signals file. Cell Signals shows each cell on its own with its peaks.",
         "correlation":"Computed automatically when 2 or more cells are selected, from the (normalized) "
                        "signals, with the last correlation method chosen; or open a correlation matrix.",
