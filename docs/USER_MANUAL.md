@@ -216,6 +216,7 @@ The analysis is a chain of stages, and each one can be started from a file inste
 | 5 · Signals (raw or normalized) | One column per cell, one row per frame | `.csv`, `.xlsx`, `.npy` | Cell Signals tab (section 5) |
 | 6 · Correlation Matrix | Square matrix | `.csv`, `.xlsx` | Correlation view (section 9) |
 
+- Stages 2, 3 and 4 share one menu item, **2-4 · Map, Mask or Cells**, because they all open in the cell detection tab. NecLab looks at the file and suggests the stage: `.npz` is a map; `.roi`/`.zip`/`.txt` are cells; an image with fractional or negative values is a map; a true/false image is a mask; an image with a `.csv` cell table of the same name next to it is cells. Images that could be two things (only two values: a mask or a label image with one cell; whole numbers: a label image or a map saved as integers) get a best guess. You always confirm, or pick another stage, before the file is opened.
 - If a recording is open and the file's images are the same size, the recording is attached automatically. If the sizes differ, you are asked whether to continue without it.
 - Whatever is missing switches off only the features that need it: e.g. starting from a mask without a recording, Basic detection works, Advanced/KMeans ask for a variability map, and signals ask for the recording.
 - Signals tables from other programs are accepted: a header row is optional, and a first column named `frame`/`time`/`time_s` or holding 0, 1, 2, … is treated as time rather than as a cell. Sheets with fewer than 2 rows or no numbers are rejected with the reason.
