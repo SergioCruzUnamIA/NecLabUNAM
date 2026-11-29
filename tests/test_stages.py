@@ -288,3 +288,49 @@ def test_detect_cells_from_loaded_mask(labels):
     assert segmentation.cell_ids(out) == [1, 2]
     with pytest.raises(ValueError, match="variability map"):
         segmentation.detect_cells_from_mask(mask, split="kmeans")
+
+
+# ---------------------------------------------------------- stages 2-4: one entry point
+
+def test_guess_detection_item_certain_cases(tmp_path, labels):
+    rng = np.random.RandomState(0)
+    stages.save_item("maps", {"Population Variance": rng.rand(*SHAPE)}, tmp_path / "maps.npz")
+    stages.save_item("maps", {"m": rng.rand(*SHAPE)}, tmp_path / "map.tif")
+    stages.save_item("mask", labels > 0, tmp_path / "mask.npy")
+    stages.save_item("cells", labels, tmp_path / "cells.tif")   # writes cells.csv next to it
+    np.save(tmp_path / "negative.npy", np.arange(-5, SHAPE[0] * SHAPE[1] - 5).reshape(SHAPE))
+    expected = {"maps.npz": "maps", "map.tif": "maps", "mask.npy": "mask",
+                "cells.tif": "cells", "negative.npy": "maps"}
+    for name, key in expected.items():
+        guess = stages.guess_detection_item(tmp_path / name)
+        assert (guess.key, guess.certain) == (key, True), name
+        stages.load_item(guess.key, tmp_path / name)   # the guess loads without error
+    for name in ("rois.zip", "cells.roi", "coords.txt"):
+        assert stages.guess_detection_item(tmp_path / name).key == "cells"
+
+
+def test_guess_detection_item_ambiguous_cases(tmp_path, labels):
+    mask = np.zeros(SHAPE, np.uint8)
+    mask[2:5, 2:5] = 255
+    stages.save_item("mask", mask > 0, tmp_path / "mask.tif")   # 0/255: mask or a 1-cell label image
+    np.save(tmp_path / "labels.npy", labels)                    # no cell table next to it
+    g = stages.guess_detection_item(tmp_path / "mask.tif")
+    assert (g.key, g.certain) == ("mask", False)
+    g = stages.guess_detection_item(tmp_path / "labels.npy")
+    assert (g.key, g.certain) == ("cells", False)
+
+
+def test_guess_detection_item_rejects_other_files(tmp_path, stack):
+    np.save(tmp_path / "rec.npy", stack)
+    with pytest.raises(ValidationError, match="Open Recording"):
+        stages.guess_detection_item(tmp_path / "rec.npy")
+    with pytest.raises(ValidationError, match="Unsupported"):
+        stages.guess_detection_item(tmp_path / "table.csv")
+
+
+def test_detection_filetypes_cover_every_detection_item():
+    patterns = " ".join(p for _label, p in stages.detection_open_filetypes())
+    for key in stages.DETECTION_ITEMS:
+        for _label, p in stages.item(key).open_types:
+            for ext in p.split():
+                assert ext in patterns

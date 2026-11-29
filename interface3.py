@@ -407,12 +407,8 @@ class NecLabApp:
         # Enter the pipeline at a later stage by loading that stage's data.
         self.menu_etapas = Menu(self.menu_archivo, tearoff=False)
         self.menu_archivo.add_cascade(label="Open Pipeline Stage", menu=self.menu_etapas)
-        self.menu_etapas.add_command(label="2 · Variability Map (.npz / .npy / .tif)...",
-                                     command=lambda: self.open_pipeline_stage("maps"))
-        self.menu_etapas.add_command(label="3 · Candidate Mask (.tif / .npy)...",
-                                     command=lambda: self.open_pipeline_stage("mask"))
-        self.menu_etapas.add_command(label="4 · Cells (label image / ImageJ ROIs)...",
-                                     command=lambda: self.open_pipeline_stage("cells"))
+        self.menu_etapas.add_command(label="2-4 · Map, Mask or Cells (detected from the file)...",
+                                     command=self.open_detection_input)
         self.menu_etapas.add_command(label="5 · Signals (.csv / .xlsx / .npy)...",
                                      command=self.open_signals_stage)
         self.menu_etapas.add_command(label="6 · Correlation Matrix (.csv / .xlsx)...",
@@ -3287,17 +3283,47 @@ class NecLabApp:
 
     # ==================== MENU COMMANDS - FILE ====================
 
-    def open_pipeline_stage(self, item_key):
-        """File → Open Pipeline Stage: start at stage 2 (map), 3 (mask) or
-        4 (cells) from a saved file, in a cell detection tab. The open
-        recording, if any, is attached when its frames are the same size."""
-        it = core_stages.item(item_key)
-        stage = core_stages.stage(it.stage)
+    def open_detection_input(self):
+        """File → Open Pipeline Stage → 2-4: open a variability map, a
+        candidate mask or cells. The stage is guessed from the file and
+        confirmed by the person, then opened like open_pipeline_stage."""
         filename = filedialog.askopenfilename(
-            title=f"Open Stage {stage.number} - {it.title}",
-            filetypes=core_stages.open_filetypes(item_key))
+            title="Open Stage 2-4 - Map, Mask or Cells",
+            filetypes=core_stages.detection_open_filetypes())
         if not filename:
-            return
+            return None
+        try:
+            guess = core_stages.guess_detection_item(filename)
+        except (ValidationError, ValueError, OSError) as e:
+            messagebox.showerror("Can't Load File", f"{os.path.basename(filename)}:\n\n{e}")
+            return None
+
+        def label(key):
+            it = core_stages.item(key)
+            return f"{core_stages.stage(it.stage).number} · {it.title}"
+
+        order = [guess.key] + [k for k in core_stages.DETECTION_ITEMS if k != guess.key]
+        labels = [label(k) + (" (detected)" if k == guess.key else "") for k in order]
+        prompt = (f"{os.path.basename(filename)} looks like: {label(guess.key)}.\n"
+                  f"{guess.reason}\n\nOpen it as:")
+        choice = ask_choice(self.root, "Open Map, Mask or Cells", prompt, labels)
+        if choice is None:
+            return None
+        return self.open_pipeline_stage(order[labels.index(choice)], filename=filename)
+
+    def open_pipeline_stage(self, item_key, filename=None):
+        """Start at stage 2 (map), 3 (mask) or 4 (cells) from a saved file,
+        in a cell detection tab. Asks for the file unless `filename` is
+        given. The open recording, if any, is attached when its frames are
+        the same size."""
+        if filename is None:
+            it = core_stages.item(item_key)
+            stage = core_stages.stage(it.stage)
+            filename = filedialog.askopenfilename(
+                title=f"Open Stage {stage.number} - {it.title}",
+                filetypes=core_stages.open_filetypes(item_key))
+            if not filename:
+                return None
 
         stack = self.img_original
         try:

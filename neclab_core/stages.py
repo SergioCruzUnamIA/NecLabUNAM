@@ -27,6 +27,7 @@ Stages:
 into stage 5.)
 """
 
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -227,6 +228,86 @@ def load_item(key, path, context=None, **options):
         df, warnings = formats.read_correlation(path, **options)
         return Loaded(key, df, path, warnings)
     raise KeyError(f"Unknown item {key!r}")
+
+
+# ------------------------------------------------- detection input guess
+
+DETECTION_ITEMS = ("maps", "mask", "cells")
+
+
+@dataclass(frozen=True)
+class Guess:
+    """What a file opened as "cell detection input" most likely holds.
+
+    key: "maps", "mask" or "cells".
+    certain: False when the file could also be another of the three (the
+        UI then lets the person choose, with `key` preselected).
+    reason: short user-facing explanation.
+    """
+    key: str
+    certain: bool
+    reason: str
+
+
+def detection_open_filetypes():
+    """File-dialog filetypes for a map, a mask or cells (+ "All files")."""
+    return [("Map, mask or cells", "*.npz *.npy *.tif *.tiff *.roi *.zip *.txt"),
+            ("Variability maps", "*.npz *.npy *.tif *.tiff"),
+            ("Masks / label images", "*.tif *.tiff *.npy"),
+            ("ImageJ ROIs", "*.roi *.zip"),
+            ("Coordinates (older NecLab)", "*.txt"),
+            ("All files", "*.*")]
+
+
+def guess_detection_item(path):
+    """Guess whether `path` is a variability map (stage 2), a candidate
+    mask (stage 3) or cells (stage 4). Only reads the file; validation is
+    left to load_item(). Raises validation.ValidationError for files that
+    can't be any of the three."""
+    path = str(path)
+    ext = formats._ext(path)
+    if ext == ".npz":
+        return Guess("maps", True, "NumPy archives (.npz) hold variability maps.")
+    if ext in (".roi", ".zip"):
+        return Guess("cells", True, "ImageJ ROI files hold cells.")
+    if ext == ".txt":
+        return Guess("cells", True, "Coordinate .txt files hold cells.")
+    if ext in (".tif", ".tiff"):
+        image = np.squeeze(formats._read_tiff(path))
+    elif ext == ".npy":
+        image = np.load(path, allow_pickle=False)
+    else:
+        raise validation.ValidationError(
+            f"Unsupported file type {ext!r} for a map, a mask or cells "
+            "(use .npz, .npy, .tif, .roi, .zip or .txt).")
+    image = np.asarray(image)
+    if image.ndim == 3:
+        raise validation.ValidationError(
+            "This file holds a recording (frames x height x width), not a map, a mask or cells. "
+            "Open it with File → Open Recording.")
+    if image.ndim != 2:
+        raise validation.ValidationError(f"Expected a 2D image, got shape {image.shape}.")
+    if image.dtype == bool:
+        return Guess("mask", True, "The image is true/false (boolean).")
+    if not (np.issubdtype(image.dtype, np.integer) or np.issubdtype(image.dtype, np.floating)):
+        raise validation.ValidationError(f"The image must contain numbers, got data type {image.dtype}.")
+
+    finite = np.isfinite(image) if np.issubdtype(image.dtype, np.floating) else None
+    if finite is not None and (not finite.all() or np.any(np.mod(image[finite], 1) != 0)):
+        return Guess("maps", True, "The image has fractional values.")
+    if image.min() < 0:
+        return Guess("maps", True, "The image has negative values (cell IDs can't be negative).")
+    has_table = os.path.isfile(formats.cells_table_path(path))
+    if has_table:
+        return Guess("cells", True, "A cell table (.csv) with the same name is next to it.")
+    values = set(np.unique(image).tolist())
+    if values <= {0, 1} or values <= {0, 255}:
+        return Guess("mask", False,
+                     "The image has only two values, like a mask - but it could also be "
+                     "a label image with a single cell.")
+    return Guess("cells", False,
+                 f"The image has {len(values)} whole-number values, like a label image - but it "
+                 "could also be a variability map saved as integers.")
 
 
 def save_item(key, data, path):
