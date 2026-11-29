@@ -680,13 +680,49 @@ class VariabilityAnalysisWindow:
         name = ask_choice(self.window, "Choose Map", "The file has several maps. Which one?", list(loaded.data))
         if name is None:
             return
-        self._set_map_data(loaded.data[name], name)
-        self._report("features", {"maps": {name: self.var_im}}, params={"map": name},
-                     origin="imported", path=loaded.path)
+        self.use_map(loaded.data[name], name, loaded.path)
+
+    def use_map(self, var_im, name, path, report=True):
+        """Show the variability map `var_im` (stage 2) loaded from `path`.
+        report=False when the caller already recorded it in the project."""
+        self._set_map_data(var_im, name)
+        if report:
+            self._report("features", {"maps": {name: self.var_im}}, params={"map": name},
+                         origin="imported", path=path)
         self.threshold_var.set(self.default_th)
         self._update_title()
-        self.info_label.config(text=f"Loaded map '{name}' from {os.path.basename(loaded.path)}")
+        self.info_label.config(text=f"Loaded map '{name}' from {os.path.basename(path)}")
         self.update_display()
+
+    def use_method(self, method_index):
+        """Compute and show the variability map of the recording with
+        another method (the Image Processing tab's Variability Analysis
+        drop-down, when this tab is already open)."""
+        if not self._require_stack("A variability map"):
+            return
+        var_im, _th, name = variability.calculate_variability(self.img_array, method_index)
+        self.method = method_index
+        self._set_map_data(var_im, name)
+        self._report("features", {"maps": {name: self.var_im}}, params={"method": name})
+        self.threshold_var.set(self.default_th)
+        self._update_title()
+        self.info_label.config(text=f"{name} computed - run a Clustering method to detect the cells again")
+        self.update_display()
+
+    def use_recording(self, stack):
+        """Use the recording open in the main window, if this tab has none
+        and its frames are the same size. True if this tab has a recording."""
+        if self.img_array is not None:
+            return True
+        if stack is None or (self.frame_shape is not None
+                             and tuple(np.asarray(stack).shape[1:]) != self.frame_shape):
+            return False
+        self.img_array = stack
+        self._signal_cache = {}
+        self._analyzer.clear()
+        self._update_title()
+        self._update_pipeline()
+        return True
 
     def load_mask(self):
         """Start from a saved candidate-pixel mask (stage 3)."""
@@ -695,10 +731,15 @@ class VariabilityAnalysisWindow:
         loaded = self._load("mask", "Load Mask", ctx)
         if loaded is None:
             return
-        self.loaded_mask = loaded.data
-        self._report("mask", {"mask": self.loaded_mask}, origin="imported", path=loaded.path)
+        self.use_mask(loaded.data, loaded.path)
+
+    def use_mask(self, mask, path, report=True):
+        """Detect cells from the candidate-pixel mask `mask` (stage 3) loaded from `path`."""
+        self.loaded_mask = np.asarray(mask, dtype=bool)
+        if report:
+            self._report("mask", {"mask": self.loaded_mask}, origin="imported", path=path)
         self.info_label.config(
-            text=f"Using mask {os.path.basename(loaded.path)} (threshold not used) - run a Clustering method")
+            text=f"Using mask {os.path.basename(path)} (threshold not used) - run a Clustering method")
         self.update_display()
 
     def clear_loaded_mask(self):
@@ -724,10 +765,15 @@ class VariabilityAnalysisWindow:
             messagebox.showerror("Can't Load File", f"{os.path.basename(filename)}:\n\n{e}", parent=self.window)
             return
         show_warnings(self.window, loaded.warnings)
-        n = len(segmentation.cell_ids(loaded.data))
-        info = f"Loaded {n} cells from {os.path.basename(filename)}"
-        self._report("cells", {"cells": loaded.data}, origin="imported", path=filename)
-        self._set_cells(loaded.data, info, mask=None)
+        self.use_cells(loaded.data, filename)
+
+    def use_cells(self, labels, path, report=True):
+        """Use the cells (label image, stage 4) loaded from `path`."""
+        n = len(segmentation.cell_ids(labels))
+        info = f"Loaded {n} cells from {os.path.basename(path)}"
+        if report:
+            self._report("cells", {"cells": labels}, origin="imported", path=path)
+        self._set_cells(np.asarray(labels, dtype=np.int32), info, mask=None)
         self.info_label.config(text=info)
 
     # ---------------------------------------------------------- detection
@@ -1174,6 +1220,10 @@ class VariabilityAnalysisWindow:
         if not self._require_cells():
             return
         if not self._require_stack("The correlation analysis"):
+            return
+        if self._corr_window_open():      # already open: show it instead of making another
+            self._redraw_correlation()
+            self.corr_tab.show()
             return
         self.show_correlation_analysis()
 

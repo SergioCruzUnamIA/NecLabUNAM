@@ -201,7 +201,7 @@ from neclab_core.validation import ValidationError
 from variability_functions import (show_variability_analysis, get_variability_methods,
                                    open_detection_window, ask_choice, show_warnings)
 from corr_dendo_functions import load_correlation_matrix, plot_time_series
-from ui_tabs import add_tab, register_stage_tab
+from ui_tabs import BAR_ACTIVE, BAR_BG, BAR_BORDER, add_tab, register_stage_tab
 from cell_signals_view import CellSignalsView
 from multi_xls_helpers import pick_files_and_sheets, load_selected_sheets, common_column_names
 from image_loader import ask_recording_path, load_recording
@@ -456,17 +456,8 @@ class NecLabApp:
             state=DISABLED
         )
 
-        # Variability Analysis menu (top-level, between Image and Visualization)
-        self.menu_variabilidad = Menu(self.menu_bar, tearoff=False)
-        self.menu_bar.add_cascade(menu=self.menu_variabilidad, label="Variability Analysis", state=DISABLED)
-
-        # Add the 7 variability methods
-        methods = get_variability_methods()
-        for i, method_name in enumerate(methods):
-            self.menu_variabilidad.add_command(
-                label=method_name,
-                command=lambda idx=i: self.show_variability_menu(idx)
-            )
+        # (The Variability Analysis methods are a drop-down in the Image
+        # Processing tab's bar: see _create_image_processing_bar.)
 
         # Visualization menu
         self.menu_visual = Menu(self.menu_bar, tearoff=False)
@@ -536,12 +527,13 @@ class NecLabApp:
         """Create the layout for image processing."""
         self.image_tab.columnconfigure(0, weight=3)
         self.image_tab.columnconfigure(1, weight=1)
-        self.image_tab.rowconfigure(0, weight=1)
+        self.image_tab.rowconfigure(1, weight=1)
+        self._create_image_processing_bar()
 
         self.image_frame = tk.Frame(self.image_tab, bg='#0f172a',
                                     highlightbackground=_C['border'],
                                     highlightthickness=1)
-        self.image_frame.grid(row=0, column=0, sticky='nsew', padx=(8, 4), pady=8)
+        self.image_frame.grid(row=1, column=0, sticky='nsew', padx=(8, 4), pady=8)
 
         self.image_label = tk.Label(self.image_frame, bg='#0f172a')
         self.image_label.pack(fill=tk.BOTH, expand=True)
@@ -549,12 +541,30 @@ class NecLabApp:
         self._create_image_controls_panel()
         self._load_default_image()
 
+    def _create_image_processing_bar(self):
+        """The tab's bar (like the other stage tabs'): the Variability
+        Analysis drop-down, whose methods open the cell detection tab
+        (stages 2-4). Enabled once a recording is open."""
+        bar = tk.Frame(self.image_tab, bg=BAR_BG, height=26, highlightbackground=BAR_BORDER,
+                       highlightthickness=1)
+        bar.grid(row=0, column=0, columnspan=2, sticky='ew')
+        bar.pack_propagate(False)
+        self.variability_button = tk.Menubutton(
+            bar, text="Variability Analysis ▾", font=('Segoe UI', 9), bg=BAR_BG,
+            activebackground=BAR_ACTIVE, relief='flat', bd=0, padx=8, pady=3, state=DISABLED)
+        self.menu_variabilidad = Menu(self.variability_button, tearoff=False, font=('Segoe UI', 9))
+        for i, method_name in enumerate(get_variability_methods()):
+            self.menu_variabilidad.add_command(label=method_name,
+                                               command=lambda idx=i: self.show_variability_menu(idx))
+        self.variability_button['menu'] = self.menu_variabilidad
+        self.variability_button.pack(side='left')
+
     def _create_image_controls_panel(self):
         """Create the right-side panel with image controls."""
         self.controls_panel = tk.Frame(self.image_tab, bg=_C['panel'],
                                        highlightbackground=_C['border'],
                                        highlightthickness=1)
-        self.controls_panel.grid(row=0, column=1, sticky='nsew', padx=(4, 8), pady=8)
+        self.controls_panel.grid(row=1, column=1, sticky='nsew', padx=(4, 8), pady=8)
 
         tk.Label(self.controls_panel, text="Image Controls",
                  font=('Arial', 13, 'bold'), bg=_C['panel'], fg=_C['text']).pack(pady=12)
@@ -1081,6 +1091,7 @@ class NecLabApp:
             return
         corr_matrix, filename = result
         tab.set_title(f"Correlation Matrix - {os.path.basename(filename)}")
+        tab.matrix = corr_matrix
         self._show_correlation_matrix_tab(tab)
         self.project.set_stage("correlation", {"correlation": corr_matrix}, origin="imported",
                                source={"path": os.path.abspath(filename)})
@@ -3344,6 +3355,16 @@ class NecLabApp:
             messagebox.showerror("Can't Load File", f"{os.path.basename(filename)}:\n\n{e}")
             return
         show_warnings(self.root, loaded.warnings)
+        win = self._active_detection_window()
+        if win is not None and win.frame_shape is not None:
+            data = next(iter(loaded.data.values())) if item_key == "maps" else loaded.data
+            if tuple(np.asarray(data).shape) != tuple(win.frame_shape):
+                messagebox.showerror(
+                    "Different Image Size",
+                    f"{os.path.basename(filename)} is {np.asarray(data).shape}, but the open Cell Detection "
+                    f"tab is for images of {tuple(win.frame_shape)}: close that tab to open this file.")
+                win.show()
+                return None
 
         source = f"from {os.path.basename(filename)}"
         imported = {"origin": "imported", "source": {"path": os.path.abspath(filename)}}
@@ -3360,7 +3381,22 @@ class NecLabApp:
         else:
             self.project.set_stage("cells", {"cells": loaded.data}, **imported)
             kwargs = {"labels": loaded.data}
-        return self._open_detection_window(stack=stack, source=source, **kwargs)
+        win = self._active_detection_window()
+        if win is None:
+            return self._open_detection_window(stack=stack, source=source, **kwargs)
+        # Stages 2-4 already have a tab: open it, with the loaded data.
+        win.show()
+        if stack is not None:
+            win.use_recording(stack)
+        path = os.path.abspath(filename)
+        if item_key == "maps":
+            win.use_map(kwargs["var_im"], kwargs["map_name"], path, report=False)
+        elif item_key == "mask":
+            win.use_mask(loaded.data, path, report=False)
+        else:
+            win.use_cells(loaded.data, path, report=False)
+        self._refresh_status_window()
+        return win
 
     def _open_detection_window(self, **kwargs):
         """Open a cell detection tab that reports to the project."""
@@ -3427,7 +3463,7 @@ class NecLabApp:
         self.menu_imagen.entryconfig("Histogram", state=NORMAL)
         self.menu_imagen.entryconfig("Binarize", state=NORMAL)
         self.menu_imagen.entryconfig("Restore Original", state=NORMAL)
-        self.menu_bar.entryconfig("Variability Analysis", state=NORMAL)
+        self.variability_button.config(state=NORMAL)
 
         # Switch to the image tab
         self.notebook.select(self.image_tab)
@@ -3483,7 +3519,7 @@ class NecLabApp:
         self.info_text.config(text="No image loaded")
         for label in ("Auto Contrast", "Histogram", "Binarize", "Restore Original"):
             self.menu_imagen.entryconfig(label, state=DISABLED)
-        self.menu_bar.entryconfig("Variability Analysis", state=DISABLED)
+        self.variability_button.config(state=DISABLED)
 
     def _set_project(self, project):
         self._close_detection_windows()
@@ -3626,6 +3662,7 @@ class NecLabApp:
         core_project.OUT_OF_DATE: "#b45309", core_project.MISSING: "#b91c1c",
         core_project.NOT_RUN: "#94a3b8",
     }
+    _READY_TAG = "ready"   # stage 6 not run yet, but stage 5's signals are there to correlate: green
 
     # Names short enough for the sidebar list (the full title is in the details).
     _STAGE_SHORT_NAMES = {
@@ -3674,6 +3711,7 @@ class NecLabApp:
         tree.column("status", width=85, anchor='w')
         for status, color in self._STATUS_COLORS.items():
             tree.tag_configure(status, foreground=color)
+        tree.tag_configure(self._READY_TAG, foreground=self._STATUS_COLORS[core_project.DONE])
         tree.pack(fill='x', padx=10)
         tree.bind("<<TreeviewSelect>>", lambda e: self._show_status_detail())
         tree.bind("<Double-1>", lambda e: self._run_stage_action())
@@ -3725,7 +3763,7 @@ class NecLabApp:
         selected = tree.selection()
         tree.delete(*tree.get_children())
         for row in self.project.summary():
-            tree.insert("", "end", iid=row["key"], tags=(row["status"],),
+            tree.insert("", "end", iid=row["key"], tags=(self._status_tag(row["key"], row["status"]),),
                         values=(f"{row['number']} · {self._STAGE_SHORT_NAMES[row['key']]}", row["status"]))
         if selected and tree.exists(selected[0]):
             tree.selection_set(selected[0])
@@ -3733,6 +3771,15 @@ class NecLabApp:
         where = self.project.path or "not saved yet"
         self._status_heading.config(text=f"{self.project.name}{mark}\n{where}")
         self._show_status_detail()
+
+    def _status_tag(self, key, status):
+        """The color tag of a stage's row: its status, except that stage 6
+        is shown in green (still "not run") as soon as stage 5's signals
+        are there, since it can then be run from them."""
+        if (key == "correlation" and status == core_project.NOT_RUN
+                and self.project.status("signals") in (core_project.DONE, core_project.LOADED)):
+            return self._READY_TAG
+        return status
 
     def _status_selected_key(self, warn=True):
         sel = self._status_tree.selection() if self._status_tree is not None else ()
@@ -3947,6 +3994,11 @@ class NecLabApp:
         corr = self.project.data("correlation")
         if corr is None:
             return None
+        shown = self.corr_matrix_tab
+        if (shown is not None and shown.exists() and getattr(shown, "matrix", None) is not None
+                and shown.matrix.equals(corr)):
+            shown.show()            # already open with this matrix: open it instead of another
+            return shown
         from corr_dendo_functions import _plot_correlation_helper
         tab = self._new_correlation_matrix_tab(f"Correlation Matrix - {self.project.name}")
         frame = tk.Frame(tab.body, bg=_C['panel'])
@@ -3955,6 +4007,7 @@ class NecLabApp:
         size = min(10, max(5, corr.shape[0] * 0.5))
         _plot_correlation_helper(corr, size, self.root, None, is_precomputed_corr=True,
                                  corr_method=str(method), target_frame=frame)
+        tab.matrix = corr
         self._show_correlation_matrix_tab(tab)
         return tab
 
@@ -4120,6 +4173,18 @@ class NecLabApp:
         if self.img_original is None or len(self.img_original) == 0:
             messagebox.showwarning("Warning", "Load an OME-TIFF image first")
             return
+        win = self._active_detection_window()
+        if win is not None:      # stages 2-4 already have a tab: open it, with the new map
+            win.show()
+            if win.use_recording(self.img_original):
+                win.use_method(method_index)
+            else:
+                messagebox.showwarning(
+                    "Different Image Size",
+                    "The open Cell Detection tab is for images of another size than this recording: "
+                    "close it to analyse this recording.", parent=win.window)
+            self._refresh_status_window()
+            return win
         win = show_variability_analysis(self.img_original, method_index, self.root, project=self.project,
                                         on_recording_attached=self._on_recording_attached,
                                         notebook=self.notebook)
@@ -4127,6 +4192,7 @@ class NecLabApp:
             win.on_open_cell_view = self.open_cell_signals_view
             self.detection_windows.append(win)
             self._refresh_status_window()
+        return win
 
     # ==================== HELP / AUTO-UPDATER ====================
 
