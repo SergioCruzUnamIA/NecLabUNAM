@@ -179,6 +179,7 @@ class VariabilityAnalysisWindow:
         self.events_df = None       # peaks of the normalized signals (stage 5 events), or None
         self.analysis_result = None      # neclab_core.analysis.AnalysisResult behind norm_df/events_df
         self.current_corr_matrix = None  # correlation of the normalized signals (stage 6), or None
+        self._corr_excluded = set()      # stage 5 cells left out of stage 6 (Signals & Correlation tab)
         self._corr_basis = None          # the normalized signals current_corr_matrix was computed from
         self.current_method = None       # its method, for display ("Pearson")
         self.corr_window = None
@@ -203,6 +204,7 @@ class VariabilityAnalysisWindow:
             selected = [int(c) for c in restore.get("selected") or [] if int(c) in self.cell_pix]
             if selected:
                 self.selected_clusters = selected
+                self._restore_corr_cells()
                 self.update_cluster_colors()
                 self.update_selection_list()
             self.info_label.config(text=self.detection_info)
@@ -234,6 +236,24 @@ class VariabilityAnalysisWindow:
         if self.project is not None:
             self.project.set_ui("selected_cells", self._selected_sorted())
 
+    def _restore_corr_cells(self):
+        """Stage 6's cells as the project was saved with them: the stage 5
+        cells its correlation leaves out stay out."""
+        rec = self.project.get("correlation") if self.project is not None else None
+        if rec is None:
+            return
+        cells = rec.params.get("cells")
+        if cells is None:
+            corr = self.project.data("correlation")
+            cells = [] if corr is None else [signals.parse_cell_column(c) for c in corr.columns]
+        try:
+            cells = {int(c) for c in cells}
+        except (TypeError, ValueError):
+            return
+        selected = set(self.selected_clusters)
+        if len(cells) >= 2 and cells <= selected:
+            self._corr_excluded = selected - cells
+
     @property
     def frame_shape(self):
         for image in (self.var_im, self.loaded_mask, self.labels):
@@ -262,6 +282,7 @@ class VariabilityAnalysisWindow:
         self._analyzer.clear()
         self.detection_info = info
         self.selected_clusters = []
+        self._corr_excluded = set()
         self.cluster_colors = self._generate_cluster_colors(self.cell_id_list)
         self._reset_correlation_results()
         self.update_display()
@@ -337,6 +358,24 @@ class VariabilityAnalysisWindow:
 
     def _selected_sorted(self):
         return sorted(self.selected_clusters)
+
+    def _corr_cells(self):
+        """Stage 6's cells: the stage 5 cells (the selection) except those
+        removed in the Signals & Correlation tab, in ID order. Changing
+        them there only changes stage 6, never stage 5."""
+        return [c for c in self._selected_sorted() if c not in self._corr_excluded]
+
+    def _corr_columns(self):
+        return [signals.cell_column(c) for c in self._corr_cells()]
+
+    def _corr_df(self, df):
+        """`df` (stage 5 signals, normalized signals or events) for stage 6's cells only."""
+        if df is None:
+            return None
+        if "cell_id" in df.columns:       # events
+            return df[df["cell_id"].astype(int).isin(self._corr_cells())]
+        columns = [c for c in self._corr_columns() if c in df.columns]
+        return df[columns]
 
     def _ask_open(self, item_key, title):
         return askopenfilename(parent=self.window, title=title,
@@ -947,6 +986,7 @@ class VariabilityAnalysisWindow:
         correlation, so stage 6 is cleared."""
         if not self._auto_signals or self.labels is None or self.img_array is None:
             return
+        self._corr_excluded &= set(self.selected_clusters)   # cells that left stage 5 leave stage 6 too
         window_open = self._corr_window_open()
         if not self.selected_clusters:
             self.signals_df = self.norm_df = self.events_df = None
@@ -1018,19 +1058,19 @@ class VariabilityAnalysisWindow:
         self.lowest_points_used = result.lowest_points_used
 
     def _compute_correlation(self):
-        """Stage 6: correlation of the normalized signals (2+ cells)."""
-        if self.norm_df is not None and self.norm_df.shape[1] >= 2:
-            self.current_corr_matrix = correlation.correlation_matrix(self.norm_df, self.corr_method)
+        """Stage 6: correlation of the normalized signals of stage 6's cells (2+ cells)."""
+        basis = self._corr_df(self.norm_df)
+        if basis is not None and basis.shape[1] >= 2:
+            self.current_corr_matrix = correlation.correlation_matrix(basis, self.corr_method)
             self.current_method = self.corr_method.capitalize()
-            self._corr_basis = self.norm_df
+            self._corr_basis = basis
         else:
             self.current_corr_matrix = self._corr_basis = None
 
     def _corr_matches_selection(self):
-        """True if the correlation in memory is for the selected cells."""
+        """True if the correlation in memory is for stage 6's cells."""
         m = self.current_corr_matrix
-        return m is not None and [str(c) for c in m.columns] == [
-            signals.cell_column(c) for c in self._selected_sorted()]
+        return m is not None and [str(c) for c in m.columns] == self._corr_columns()
 
     @property
     def corr_is_stale(self):
@@ -1040,23 +1080,23 @@ class VariabilityAnalysisWindow:
         correlation type."""
         if self.current_corr_matrix is None or self.norm_df is None:
             return False
-        return self._corr_basis is None or not self._corr_basis.equals(self.norm_df)
+        return self._corr_basis is None or not self._corr_basis.equals(self._corr_df(self.norm_df))
 
     def _correlation_for_view(self):
         """The correlation to show when the correlation tab opens, without
         recomputing it: the one in memory, or else the project's (stage 6)
-        if it is for the selected cells. Only if there is none for these
+        if it is for stage 6's cells. Only if there is none for these
         cells is it computed (and recorded)."""
         if self._corr_matches_selection():
             return
         rec = self.project.get("correlation") if self.project is not None else None
         stored = self.project.data("correlation") if rec is not None else None
-        ids = [signals.cell_column(c) for c in self._selected_sorted()]
+        ids = self._corr_columns()
         if stored is not None and [str(c) for c in stored.columns] == ids and len(ids) >= 2:
             self.current_corr_matrix = stored
             method = str(rec.params.get("method") or self.corr_method)
             self.current_method = method.capitalize()
-            self._corr_basis = self.norm_df if not self._needs_update("correlation") else None
+            self._corr_basis = self._corr_df(self.norm_df) if not self._needs_update("correlation") else None
             return
         self._compute_correlation()
         self._record_results(signals=False, corr=self._needs_update("correlation"))
@@ -1079,6 +1119,7 @@ class VariabilityAnalysisWindow:
     def _report_correlation(self, corr_matrix, method):
         self._report("correlation", {"correlation": corr_matrix},
                      params={"method": method.lower(), "signals": self.norm_description,
+                             "cells": [signals.parse_cell_column(c) for c in corr_matrix.columns],
                              "clustering": correlation.LINKAGE_DESCRIPTION})
 
     def save_selected_signals(self):
@@ -1128,9 +1169,10 @@ class VariabilityAnalysisWindow:
     # -------------------------------------------------------- correlation
 
     def use_selected_clusters(self):
-        """Open the Signals & Correlation tab (stage 6). Cells can be added
-        to (or removed from) its Selection there too: it is the same
-        selection as in this tab."""
+        """Open the Signals & Correlation tab (stage 6). Its Selection holds
+        the stage 5 cells (this tab's selection) that are correlated; cells
+        removed or added back there only change stage 6, never this tab's
+        selection or stage 5."""
         if not self._require_cells():
             return
         if not self._require_stack("The correlation analysis"):
@@ -1138,10 +1180,11 @@ class VariabilityAnalysisWindow:
         self.show_correlation_analysis()
 
     def show_correlation_analysis(self):
-        """The Signals & Correlation tab (stage 6): the cells, the Selection
-        whose correlation is computed (the same selection as this tab's,
-        kept in sync both ways), the correlation type and one plot at a
-        time. The normalization and peaks (stage 5) are set in the Cell
+        """The Signals & Correlation tab (stage 6): the cells of stage 5
+        (this tab's selection), the Selection whose correlation is computed
+        (stage 6's cells: those of stage 5 minus the ones removed here; a
+        change here affects stage 6 only), the correlation type and one
+        plot at a time. The normalization and peaks (stage 5) are set in the Cell
         Signals tab. Only one at a time: opening it again replaces the
         previous one."""
         self._close_correlation_window()
@@ -1170,7 +1213,7 @@ class VariabilityAnalysisWindow:
             m.add_command(label="Export Normalized Signals...", command=self.export_normalized)
             m.add_command(label="Export Events...", command=self.export_events)
             m.add_command(label="Export Correlation...", command=self.export_correlation)
-            m.add_command(label="Export Cells...", command=lambda: self.save_cells(only_selected=True))
+            m.add_command(label="Export Cells...", command=self.export_corr_cells)
             m.add_separator()
             m.add_command(label="Generate Report...", command=self.generate_report)
 
@@ -1214,8 +1257,8 @@ class VariabilityAnalysisWindow:
             scroll.config(command=box.yview)
             return box
 
-        # ---- every detected cell; the ones picked here are added to the Selection
-        row = section("CELLS", 0)
+        # ---- the cells of stage 5; the ones picked here are added to stage 6's Selection
+        row = section("CELLS (STAGE 5)", 0)
         self.corr_cells_info = info(row)
         row += 1
         self.corr_cells_listbox = listbox(row, tk.EXTENDED)
@@ -1225,9 +1268,9 @@ class VariabilityAnalysisWindow:
         buttons.grid(row=row, column=0, sticky='ew', padx=10, pady=(0, 2))
         row += 1
         for i, (text, command) in enumerate((("Add ↓", self._corr_add_picked),
-                                             ("Add All", self.select_all_clusters),
+                                             ("Add All", self._corr_add_all),
                                              ("Remove", self._corr_remove_picked),
-                                             ("Clear", self.clear_selection))):
+                                             ("Clear", self._corr_clear))):
             buttons.columnconfigure(i, weight=1)
             tk.Button(buttons, text=text, command=command, font=('Arial', 9), padx=2).grid(
                 row=0, column=i, sticky='ew', padx=1)
@@ -1300,9 +1343,6 @@ class VariabilityAnalysisWindow:
             self._correlation_for_view()
         self._redraw_correlation()
 
-    @property
-    def cluster_labels(self):
-        return [f"Cell {signals.parse_cell_column(c)}" for c in self.signals_df.columns]
 
     def _corr_window_open(self):
         try:
@@ -1310,43 +1350,61 @@ class VariabilityAnalysisWindow:
         except tk.TclError:
             return False
 
-    # ---- the tab's lists: the selection, kept in sync with this tab's
+    # ---- the tab's lists: stage 5's cells and stage 6's (a subset of them)
+    #
+    # Changes made here only change stage 6: the cells of stage 5 (this
+    # tab's selection) are never touched. A stage only affects the stages
+    # after it.
 
-    def _selection_changed(self):
-        """The selection was changed from the correlation tab: update this
-        tab (and so stages 5-6 and the correlation tab) as a click here would."""
-        self.update_cluster_colors()
-        self.update_selection_list()
+    def _corr_selection_changed(self):
+        """Stage 6's cells were changed in the correlation tab: recompute
+        and record the correlation (stage 6 only) and redraw."""
+        self._compute_correlation()
+        self._record_results(signals=False, corr=True)
+        self._redraw_correlation()
 
     def _corr_add_picked(self):
-        """Add the cells picked in the Cells list to the selection."""
+        """Add the stage 5 cells picked in the Cells list to stage 6."""
         if not self._corr_window_open():
             return
-        ids = self.cell_id_list
-        new = [ids[i] for i in self.corr_cells_listbox.curselection()
-               if i < len(ids) and ids[i] not in self.selected_clusters]
+        ids = self._selected_sorted()
+        new = {ids[i] for i in self.corr_cells_listbox.curselection()
+               if i < len(ids) and ids[i] in self._corr_excluded}
         if not new:
             return
-        self.selected_clusters.extend(new)
-        self._selection_changed()
+        self._corr_excluded -= new
+        self._corr_selection_changed()
+
+    def _corr_add_all(self):
+        """Correlate every cell of stage 5."""
+        if not self._corr_window_open() or not self._corr_excluded:
+            return
+        self._corr_excluded = set()
+        self._corr_selection_changed()
+
+    def _corr_clear(self):
+        """Leave every cell out of stage 6 (stage 5 keeps them)."""
+        if not self._corr_window_open() or not self._corr_cells():
+            return
+        self._corr_excluded = set(self.selected_clusters)
+        self._corr_selection_changed()
 
     def _corr_remove_picked(self):
-        """Remove the cell picked in the Selection list from the selection,
-        or, if none is picked there, the cells picked in the Cells list."""
+        """Remove the cell picked in the Selection list from stage 6, or,
+        if none is picked there, the cells picked in the Cells list."""
         if not self._corr_window_open():
             return
         picked = self.corr_selection_listbox.curselection()
         if picked and 0 < picked[0] <= len(self._corr_selection_ids):
             remove = [self._corr_selection_ids[picked[0] - 1]]
         else:
-            ids = self.cell_id_list
+            ids = self._selected_sorted()
             remove = [ids[i] for i in self.corr_cells_listbox.curselection() if i < len(ids)]
-        remove = [cid for cid in remove if cid in self.selected_clusters]
+        remove = {cid for cid in remove if cid in self._corr_cells()}
         if not remove:
             return
-        for cid in remove:
-            self.selected_clusters.remove(cid)
-        self._selection_changed()
+        self._corr_excluded |= remove
+        self._corr_selection_changed()
 
     def _on_corr_highlight(self, _event=None):
         picked = self.corr_selection_listbox.curselection()
@@ -1382,15 +1440,17 @@ class VariabilityAnalysisWindow:
         return {int(k): int(v) for k, v in self.events_df["cell_id"].value_counts().items()}
 
     def _refresh_corr_lists(self):
-        """Fill the Cells and Selection lists from the current cells and
-        selection, keeping what is picked in them."""
-        ids = self.cell_id_list
-        selected = self._selected_sorted()
+        """Fill the Cells list (stage 5's cells) and the Selection list
+        (stage 6's), keeping what is picked in them."""
+        ids = self._selected_sorted()
+        selected = self._corr_cells()
         in_selection = set(selected)
         counts = self._corr_peak_counts()
 
         cells = self.corr_cells_listbox
-        picked = {ids[i] for i in cells.curselection() if i < len(ids)} if cells.size() == len(ids) else set()
+        old = getattr(self, '_corr_cells_ids', [])
+        picked = {old[i] for i in cells.curselection() if i < len(old)}
+        self._corr_cells_ids = ids
         cells.delete(0, tk.END)
         for i, cid in enumerate(ids):
             cells.insert(tk.END, f"Cell {cid}  ({len(self.cell_pix[cid])} px)"
@@ -1399,8 +1459,8 @@ class VariabilityAnalysisWindow:
                 cells.itemconfig(i, fg=_SUB)
             if cid in picked:
                 cells.selection_set(i)
-        self.corr_cells_info.config(text=f"{len(ids)} cells detected · {len(selected)} in the selection "
-                                         "(double-click or Add ↓ to add)")
+        self.corr_cells_info.config(text=f"{len(ids)} cells in stage 5 (selected in the cell detection tab) · "
+                                         f"{len(selected)} correlated (double-click or Add ↓ to add)")
 
         if self.corr_highlight not in in_selection:
             self.corr_highlight = None
@@ -1419,12 +1479,13 @@ class VariabilityAnalysisWindow:
         box.see(index)
 
     def _corr_info_text(self):
-        n = len(self.selected_clusters)
+        n = len(self._corr_cells())
         if self.signals_df is None or self.norm_df is None or n == 0:
             return "No cells in the selection.", False
         lines = [f"{n} cell{'s' if n != 1 else ''} · {len(self.norm_df)} frames · {self.norm_description}"]
         if self.events_df is not None:
-            lines.append(f"{len(self.events_df)} peaks ({self.analysis_result.settings['peak_method']})")
+            lines.append(f"{len(self._corr_df(self.events_df))} peaks "
+                         f"({self.analysis_result.settings['peak_method']})")
         else:
             lines.append("No peak method chosen")
         if self.current_corr_matrix is not None:
@@ -1490,12 +1551,12 @@ class VariabilityAnalysisWindow:
             messagebox.showwarning("No Events", "Choose a peak method in the Cell Signals tab first.",
                                    parent=self.corr_window if self._corr_window_open() else self.window)
             return
-        self._save("events", self.events_df, "Export Events", initialfile="events.csv")
+        self._save("events", self._corr_df(self.events_df), "Export Events", initialfile="events.csv")
 
     def calculate_correlation(self, method):
         """A correlation type was chosen: use `method` from now on (also
         when the selection changes), record stage 6 and redraw."""
-        if self.norm_df is None or self.norm_df.shape[1] < 2:
+        if self.norm_df is None or len(self._corr_cells()) < 2:
             messagebox.showwarning("Warning", "You need at least 2 cells in the selection",
                                    parent=self.corr_window if self._corr_window_open() else self.window)
             if self._corr_window_open():
@@ -1526,8 +1587,10 @@ class VariabilityAnalysisWindow:
 
         kind = self.corr_plot_var.get()
         if self.signals_df is None or self.norm_df is None or self.norm_df.shape[1] == 0:
-            message("No cells in the selection.\n\nAdd cells with the lists on the left, or select them in "
-                    "the cell detection tab\n(click, drag or Select All): both stay in sync.")
+            message("No cells in stage 5.\n\nSelect cells in the cell detection tab\n"
+                    "(click, drag or Select All).")
+        elif not self._corr_cells():
+            message("No cells in the selection.\n\nAdd stage 5 cells with the lists on the left.")
         elif kind == _CORR_PLOTS[0]:
             self._plot_signals(fig.add_subplot(111))
         elif self.current_corr_matrix is None:
@@ -1558,15 +1621,16 @@ class VariabilityAnalysisWindow:
         show_points = bool(self.corr_show_points_var.get())
         points_used = getattr(self, 'lowest_points_used', {}) if show_points else {}
         points_labelled = False
+        norm = self._corr_df(self.norm_df)
         show_peaks = self.events_df is not None and bool(self.corr_show_peaks_var.get())
-        peaks = events.events_by_column(self.events_df, self.norm_df.columns) if show_peaks else {}
+        peaks = events.events_by_column(self._corr_df(self.events_df), norm.columns) if show_peaks else {}
         peaks_labelled = False
-        columns = list(self.norm_df.columns)
-        labels = self.cluster_labels
+        columns = list(norm.columns)
+        labels = [f"Cell {signals.parse_cell_column(c)}" for c in columns]
         n = len(columns)
         highlight = self._corr_highlight_column(columns)
-        data = self.norm_df.to_numpy(dtype=float)
-        frames = len(self.norm_df)
+        data = norm.to_numpy(dtype=float)
+        frames = len(norm)
 
         # Stacked: row i (from the top) spans [n-1-i, n-i]; each signal starts at
         # its own minimum, and the largest range of all fills 80% of a row, so
@@ -1629,7 +1693,8 @@ class VariabilityAnalysisWindow:
         title = (f'Time Series, one row per cell, shared scale ({self.norm_description})' if stacked
                  else f'Time Series of Selected Cells ({self.norm_description})')
         if self.events_df is not None:
-            title += f' - {len(self.events_df)} peaks ({self.analysis_result.settings["peak_method"]})'
+            title += (f' - {len(self._corr_df(self.events_df))} peaks '
+                      f'({self.analysis_result.settings["peak_method"]})')
         ax.set_title(title, fontsize=10)
         ax.set_xlabel('Frame')
         ax.set_ylabel(f'{units} (scale bar)' if stacked else units)
@@ -1718,19 +1783,29 @@ class VariabilityAnalysisWindow:
             self.corr_fig.savefig(filename, dpi=300, bbox_inches='tight')
 
     def export_time_series(self):
-        """Save the selected cells' signals (shared NecLab signals format)."""
-        if self.signals_df is None or self.signals_df.empty:
+        """Save the signals of the correlation tab's cells (shared NecLab signals format)."""
+        if self.signals_df is None or not self._corr_cells():
             messagebox.showwarning("Warning", "No data to export")
             return
-        self._save("signals", self.signals_df, "Export Time Series", initialfile="cell_signals.csv")
+        self._save("signals", self._corr_df(self.signals_df), "Export Time Series",
+                   initialfile="cell_signals.csv")
 
     def export_normalized(self):
         """Save the normalized signals shown in the plot (stage 5 format)."""
-        if self.signals_df is None or self.signals_df.empty:
+        if self.norm_df is None or not self._corr_cells():
             messagebox.showwarning("Warning", "No data to export")
             return
-        self._save("normalized_signals", self.norm_df, "Export Normalized Signals",
+        self._save("normalized_signals", self._corr_df(self.norm_df), "Export Normalized Signals",
                    initialfile="cell_signals_norm.csv")
+
+    def export_corr_cells(self):
+        """Save the correlation tab's cells as a label image (+ cell table)."""
+        ids = self._corr_cells()
+        if not ids:
+            messagebox.showwarning("Warning", "No cells in the selection",
+                                   parent=self.corr_window if self._corr_window_open() else self.window)
+            return
+        self._save("cells", segmentation.subset_labels(self.labels, ids), "Export Cells")
 
     def export_correlation(self):
         """Save the current correlation matrix (stage 6 format)."""
@@ -1758,13 +1833,14 @@ class VariabilityAnalysisWindow:
             f.write("=" * 50 + "\n\n")
             f.write(f"Variability method: {self.method_name}\n")
             f.write(f"Cells: {self.detection_info}\n")
-            f.write(f"Selected cells: {len(self.selected_clusters)}\n")
+            f.write(f"Cells in stage 5 (selected): {len(self.selected_clusters)}\n")
+            f.write(f"Cells correlated (stage 6): {len(self._corr_cells())}\n")
             f.write(f"Signals: {self.norm_description}\n")
             if self.events_df is not None:
                 settings = self.analysis_result.settings
                 method, params = settings["peak_method"], core_analysis.peak_params(settings)
                 f.write(f"Peaks: {method} ({', '.join(f'{k}={v}' for k, v in params.items())}), "
-                        f"{len(self.events_df)} in total\n")
+                        f"{len(self._corr_df(self.events_df))} in total\n")
             f.write(f"Correlation method: {self.current_method}\n")
             f.write(f"Clustering: {correlation.LINKAGE_DESCRIPTION}\n\n")
 
@@ -1772,7 +1848,7 @@ class VariabilityAnalysisWindow:
             f.write("-" * 25 + "\n")
             counts = (self.events_df["cell_id"].value_counts() if self.events_df is not None
                       and len(self.events_df) else {})
-            for cid in self._selected_sorted():
+            for cid in self._corr_cells():
                 line = f"Cell {cid}: {len(self.cell_pix[cid])} pixels"
                 if self.events_df is not None:
                     line += f", {int(counts.get(cid, 0))} peaks"
