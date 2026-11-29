@@ -45,7 +45,7 @@ Ambos flujos comparten la misma ventana principal, que tiene una barra de menús
 |---|---|
 | **New Project** / **Open Project...** / **Save Project** (`Ctrl+S`) / **Save Project As...** (Nuevo / Abrir / Guardar / Guardar Proyecto Como) | Empieza, abre o guarda un proyecto: todo el análisis de una grabación, cada etapa con sus parámetros, guardado en una carpeta `.neclab`. Ver [sección 4.9](#49-proyectos). |
 | **Show Pipeline Sidebar** (Mostrar Barra Lateral del Pipeline) | Muestra u oculta la barra lateral del pipeline a la izquierda: el estado de cada etapa (not run, done, loaded, out of date, missing), sus detalles, un botón para abrirla o ejecutarla, y guardar o cargar una sola etapa. Ver [sección 4.10](#410-la-barra-lateral-del-pipeline). |
-| **Open Recording (OME-TIFF / TIFF / NPY)...** (Abrir Grabación, `Ctrl+O`) | Carga una grabación (una pila de imágenes de frames × alto × ancho) desde un OME-TIFF, un TIFF normal o un archivo NumPy `.npy`, cambia a la pestaña "Image Processing" y habilita los menús Image y Variability Analysis. Los archivos que no son una grabación (p. ej. una sola imagen 2D) se rechazan con una explicación. |
+| **Open Recording (OME-TIFF / TIFF / NPY)...** (Abrir Grabación, `Ctrl+O`) | Carga una grabación (una pila de imágenes de frames × alto × ancho) desde un OME-TIFF, un TIFF normal o un archivo NumPy `.npy`, cambia a la pestaña "Image Processing" y habilita el menú Image y la lista desplegable Variability Analysis de esa pestaña. Los archivos que no son una grabación (p. ej. una sola imagen 2D) se rechazan con una explicación. |
 | **Open Pipeline Stage** (Abrir Etapa del Pipeline) | Empieza el análisis en una etapa posterior a partir de un archivo guardado antes (o hecho con otro programa). Ver [sección 4.8](#48-comenzar-desde-una-etapa-guardada). |
 | **Load Correlation Matrix** (Cargar Matriz de Correlación) | Carga una matriz de correlación ya calculada (CSV/XLSX, debe ser cuadrada) y la muestra como dendrograma + mapa de calor. Ver [sección 9](#9-cargar-una-matriz-de-correlación-precalculada). |
 | **Open Data Files (.npy / .xls / .csv)** (Abrir Archivos de Datos) | Abre el flujo de "Multiple Files", fuera del pipeline del proyecto: selección de varios archivos y de las hojas a cargar de cada uno. Ver [sección 6](#6-pestaña-multiple-files-datos-múltiples). Para cargar señales como etapa 5 del proyecto use **Open Pipeline Stage → 5 · Signals**. |
@@ -64,9 +64,11 @@ Deshabilitado hasta cargar una imagen OME-TIFF.
 
 > **Visualización vs. análisis:** brillo, contraste, autocontraste y la vista previa del threshold solo cambian lo que se ve en pantalla. Nunca modifican los datos cargados, así que el análisis de variabilidad y las señales exportadas siempre se calculan a partir de la imagen original.
 
-### Variability Analysis (Análisis de Variabilidad)
+### Variability Analysis (Análisis de Variabilidad, en la pestaña Image Processing)
 
-Deshabilitado hasta cargar una imagen. Se llena dinámicamente con los 7 métodos de variabilidad (ver [sección 4](#4-análisis-de-variabilidad-y-detección-de-células)). Cada opción abre una pestaña "Cell Detection — &lt;método&gt;" para ese método.
+No está en la barra de menús: es una lista desplegable **Variability Analysis ▾** en la barra superior de la pestaña "Stages 0–1 · Image Processing", deshabilitada hasta cargar una grabación. Lista los 7 métodos de variabilidad (ver [sección 4](#4-análisis-de-variabilidad-y-detección-de-células)). Elegir uno abre la pestaña "Cell Detection — &lt;método&gt;" para ese método o, si esa pestaña ya está abierta, la muestra y calcula en ella el mapa del nuevo método (las células encontradas antes se conservan; vuelva a ejecutar un método de Clustering para detectarlas sobre el nuevo mapa).
+
+> **Una pestaña por etapa:** una etapa que ya tiene pestaña nunca se abre dos veces: en su lugar se trae su pestaña al frente. Abrir un archivo de mapa, máscara o células (File → Open Pipeline Stage) con una pestaña Cell Detection abierta lo carga en esa pestaña; Signals & Correlation y la Correlation Matrix del proyecto funcionan igual.
 
 ### Visualization (Visualización)
 
@@ -111,13 +113,13 @@ Pestaña visible desde el inicio. Se compone de un panel de imagen (izquierda) y
 2. Recorra los frames con el control "Frame" para inspeccionar la pila.
 3. Ajuste brillo/contraste, o active "Auto Contrast", para facilitar la inspección visual (solo visualización: los datos usados para el análisis no cambian).
 4. Opcionalmente aplique un threshold desde el menú Image o el panel de Processing.
-5. Pase al menú **Variability Analysis** para iniciar la detección de células.
+5. Use la lista desplegable **Variability Analysis ▾** de la parte superior de la pestaña Image Processing para iniciar la detección de células.
 
 ---
 
 ## 4. Análisis de Variabilidad y detección de células
 
-Al elegir un método en el menú **Variability Analysis**, se abre una pestaña nueva, "Cell Detection — &lt;método&gt;", con sus propios menús (Data, Clustering, Selection, Visualization, Export) en la barra superior de la pestaña. Su botón **✕ Close Tab** también cierra las pestañas Signals & Correlation y 3D View abiertas desde ella.
+Al elegir un método en la lista desplegable **Variability Analysis ▾** de la pestaña Image Processing, se abre una pestaña (o, si ya está abierta, se muestra con el mapa del nuevo método), "Cell Detection — &lt;método&gt;", con sus propios menús (Data, Clustering, Selection, Visualization, Export) en la barra superior de la pestaña. Su botón **✕ Close Tab** también cierra las pestañas Signals & Correlation y 3D View abiertas desde ella.
 
 ### 4.1 Métodos de variabilidad disponibles
 

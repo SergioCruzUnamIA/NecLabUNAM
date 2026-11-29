@@ -281,3 +281,21 @@ def test_stage_tabs_are_labelled_and_in_stage_order(root):
     add_tab(notebook, "Cell Detection 2", stages=(2, 4))
     names = [notebook.tab(t, "text").strip() for t in notebook.tabs()]
     assert names[:2] == ["Stages 0–1 · Image Processing", "Stages 2–4 · Cell Detection 2"]
+
+
+def test_an_open_stage_tab_is_reused(root):
+    """Opening a stage that already has a tab shows that tab instead of a new one."""
+    win, project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+    frame = win.corr_tab.frame
+    win.use_selected_clusters()
+    assert win.corr_tab.frame is frame and frame.winfo_exists()
+    titles = [win.notebook.tab(t, "text") for t in win.notebook.tabs()]
+    assert sum("Signals & Correlation" in t for t in titles) == 1
+
+    # The cell detection tab takes another variability method instead of a new tab being opened.
+    win.use_method(1)
+    assert project.get("features").params["method"] == win.method_name
+    assert win.tab.exists() and win.cell_pix          # the cells found before are kept
+    win._on_window_close()

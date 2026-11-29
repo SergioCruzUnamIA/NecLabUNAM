@@ -45,7 +45,7 @@ Both workflows share the same main window, which has a menu bar at the top and a
 |---|---|
 | **New Project** / **Open Project...** / **Save Project** (`Ctrl+S`) / **Save Project As...** | Start, open or save a project: the whole analysis of one recording, every stage with its settings, saved in a `.neclab` folder. See [section 4.9](#49-projects). |
 | **Show Pipeline Sidebar** | Shows or hides the pipeline sidebar on the left: each stage's status (not run, done, loaded, out of date, missing), its details, a button to open or run it, and saving or loading a single stage. See [section 4.10](#410-the-pipeline-sidebar). |
-| **Open Recording (OME-TIFF / TIFF / NPY)...** (`Ctrl+O`) | Loads a recording (an image stack of frames × height × width) from an OME-TIFF, a plain TIFF or a NumPy `.npy` file, switches to the "Image Processing" tab, and enables the Image and Variability Analysis menus. Files that aren't a recording (e.g. a single 2D image) are rejected with an explanation. |
+| **Open Recording (OME-TIFF / TIFF / NPY)...** (`Ctrl+O`) | Loads a recording (an image stack of frames × height × width) from an OME-TIFF, a plain TIFF or a NumPy `.npy` file, switches to the "Image Processing" tab, and enables the Image menu and the Variability Analysis drop-down of that tab. Files that aren't a recording (e.g. a single 2D image) are rejected with an explanation. |
 | **Open Pipeline Stage** | Starts the analysis at a later stage from a file saved earlier (or made by another program). See [section 4.8](#48-starting-from-a-saved-stage). |
 | **Load Correlation Matrix** | Loads an already-computed correlation matrix (CSV/XLSX, must be square) and displays it as a dendrogram + heatmap. See [section 9](#9-loading-a-precomputed-correlation-matrix). |
 | **Open Data Files (.npy / .xls / .csv)** | Starts the "Multiple Files" workflow, outside the project's pipeline: pick several files and the sheets to load from each. See [section 6](#6-tab-multiple-files). To load signals as stage 5 of the project instead, use **Open Pipeline Stage → 5 · Signals**. |
@@ -64,9 +64,11 @@ Disabled until an OME-TIFF image is loaded.
 
 > **Display vs. analysis:** brightness, contrast, auto contrast and the threshold preview only change what is shown on screen. They never modify the loaded data, so the variability analysis and the exported signals are always computed from the raw image.
 
-### Variability Analysis
+### Variability Analysis (in the Image Processing tab)
 
-Disabled until an image is loaded. Populated dynamically with the 7 variability methods (see [section 4](#4-variability-analysis-and-cell-detection)). Each entry opens a "Cell Detection — &lt;method&gt;" tab for that method.
+Not in the menu bar: it is a **Variability Analysis ▾** drop-down in the bar at the top of the "Stages 0–1 · Image Processing" tab, disabled until a recording is loaded. It lists the 7 variability methods (see [section 4](#4-variability-analysis-and-cell-detection)). Choosing one opens the "Cell Detection — &lt;method&gt;" tab for that method or, if that tab is already open, opens it and computes the new method's map in it (the cells found before are kept; run a Clustering method again to detect them on the new map).
+
+> **One tab per stage:** a stage that already has a tab is never opened twice: its tab is brought to the front instead. Opening a map, mask or cells file (File → Open Pipeline Stage) while a Cell Detection tab is open loads it into that tab; Signals & Correlation and the project's Correlation Matrix work the same way.
 
 ### Visualization
 
@@ -111,13 +113,13 @@ Visible from startup. Made up of an image panel (left) and a controls panel (rig
 2. Scroll through frames with the "Frame" control to inspect the stack.
 3. Adjust brightness/contrast, or turn on "Auto Contrast", to aid visual inspection (display only: the data used for analysis is not changed).
 4. Optionally apply a threshold from the Image menu or the Processing panel.
-5. Move to the **Variability Analysis** menu to start cell detection.
+5. Use the **Variability Analysis ▾** drop-down at the top of the Image Processing tab to start cell detection.
 
 ---
 
 ## 4. Variability analysis and cell detection
 
-Choosing a method from the **Variability Analysis** menu opens a new tab, "Cell Detection — &lt;method&gt;", with its own menus (Data, Clustering, Selection, Visualization, Export) in the bar at the top of the tab. Its **✕ Close Tab** button also closes the Signals & Correlation and 3D View tabs opened from it.
+Choosing a method from the **Variability Analysis ▾** drop-down of the Image Processing tab opens a tab (or, if it is already open, shows it with the new method's map), "Cell Detection — &lt;method&gt;", with its own menus (Data, Clustering, Selection, Visualization, Export) in the bar at the top of the tab. Its **✕ Close Tab** button also closes the Signals & Correlation and 3D View tabs opened from it.
 
 ### 4.1 Available variability methods
 
