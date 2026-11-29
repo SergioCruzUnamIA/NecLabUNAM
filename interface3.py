@@ -3626,6 +3626,7 @@ class NecLabApp:
         core_project.OUT_OF_DATE: "#b45309", core_project.MISSING: "#b91c1c",
         core_project.NOT_RUN: "#94a3b8",
     }
+    _READY_TAG = "ready"   # stage 6 not run yet, but stage 5's signals are there to correlate: green
 
     # Names short enough for the sidebar list (the full title is in the details).
     _STAGE_SHORT_NAMES = {
@@ -3674,6 +3675,7 @@ class NecLabApp:
         tree.column("status", width=85, anchor='w')
         for status, color in self._STATUS_COLORS.items():
             tree.tag_configure(status, foreground=color)
+        tree.tag_configure(self._READY_TAG, foreground=self._STATUS_COLORS[core_project.DONE])
         tree.pack(fill='x', padx=10)
         tree.bind("<<TreeviewSelect>>", lambda e: self._show_status_detail())
         tree.bind("<Double-1>", lambda e: self._run_stage_action())
@@ -3725,7 +3727,7 @@ class NecLabApp:
         selected = tree.selection()
         tree.delete(*tree.get_children())
         for row in self.project.summary():
-            tree.insert("", "end", iid=row["key"], tags=(row["status"],),
+            tree.insert("", "end", iid=row["key"], tags=(self._status_tag(row["key"], row["status"]),),
                         values=(f"{row['number']} · {self._STAGE_SHORT_NAMES[row['key']]}", row["status"]))
         if selected and tree.exists(selected[0]):
             tree.selection_set(selected[0])
@@ -3733,6 +3735,15 @@ class NecLabApp:
         where = self.project.path or "not saved yet"
         self._status_heading.config(text=f"{self.project.name}{mark}\n{where}")
         self._show_status_detail()
+
+    def _status_tag(self, key, status):
+        """The color tag of a stage's row: its status, except that stage 6
+        is shown in green (still "not run") as soon as stage 5's signals
+        are there, since it can then be run from them."""
+        if (key == "correlation" and status == core_project.NOT_RUN
+                and self.project.status("signals") in (core_project.DONE, core_project.LOADED)):
+            return self._READY_TAG
+        return status
 
     def _status_selected_key(self, warn=True):
         sel = self._status_tree.selection() if self._status_tree is not None else ()

@@ -257,7 +257,7 @@ Arriba se muestra el nombre del proyecto (`*` = cambios sin guardar) y dónde es
 
 | Estado | Significado |
 |---|---|
-| not run | Aún no hay datos para esta etapa |
+| not run | Aún no hay datos para esta etapa (gris). La etapa 6 (Correlation) se muestra en verde, aún "not run", en cuanto hay señales de la etapa 5: está lista, y se ejecuta en cuanto se agregan células a la Selección de la pestaña Signals & Correlation |
 | done | Calculada en NecLab y al día |
 | loaded | Cargada desde un archivo y al día |
 | out of date | Algo a partir de lo que se calculó cambió después (p. ej. volvió a detectar células tras extraer señales, o abrió otra grabación): vuelva a calcularla |

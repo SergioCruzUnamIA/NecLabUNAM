@@ -257,7 +257,7 @@ The top shows the project's name (`*` = unsaved changes) and where it is saved. 
 
 | Status | Meaning |
 |---|---|
-| not run | No data for this stage yet |
+| not run | No data for this stage yet (gray). Stage 6 (Correlation) is shown in green while still "not run" once stage 5's signals are there: it is ready, and runs as soon as cells are added to the Selection of the Signals & Correlation tab |
 | done | Computed in NecLab and up to date |
 | loaded | Loaded from a file and up to date |
 | out of date | Something it was computed from has changed since (e.g. you detected cells again after extracting signals, or opened a different recording): recompute it |
