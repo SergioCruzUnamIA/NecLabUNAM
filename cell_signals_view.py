@@ -74,7 +74,7 @@ class CellSignalsView:
         self._lowest = {}            # {column: frames of the lowest points used}, filled as cells are shown
         self._shown_key = object()   # what stage 5 looked like when last drawn
 
-        self.tab = add_tab(notebook, "Cell Signals", parent=parent, on_close=self.close)
+        self.tab = add_tab(notebook, "Cell Signals", parent=parent, on_close=self.close, stages=5)
         self._build()
         self.project.add_listener(self._on_project_changed)
         self.refresh(force=True)

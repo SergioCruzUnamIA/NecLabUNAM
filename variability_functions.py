@@ -179,14 +179,14 @@ class VariabilityAnalysisWindow:
         self.events_df = None       # peaks of the normalized signals (stage 5 events), or None
         self.analysis_result = None      # neclab_core.analysis.AnalysisResult behind norm_df/events_df
         self.current_corr_matrix = None  # correlation of the normalized signals (stage 6), or None
-        self._corr_excluded = set()      # stage 5 cells left out of stage 6 (Signals & Correlation tab)
+        self._corr_included = set()      # stage 5 cells added to stage 6 (Signals & Correlation tab); none at first
         self._corr_basis = None          # the normalized signals current_corr_matrix was computed from
         self.current_method = None       # its method, for display ("Pearson")
         self.corr_window = None
         self.corr_fig = None             # the correlation tab's figure
         self._corr_plot_kind = _CORR_PLOTS[0]   # the plot it shows (kept when it is reopened)
-        self._corr_stacked = False       # time series: one row per cell (kept when it is reopened)
-        self._corr_show_labels = True    # time series: title, axis labels, legend / cell names
+        self._corr_stacked = True        # time series: one row per cell (kept when it is reopened)
+        self._corr_show_labels = False   # time series: title, axis labels, legend / cell names
         self._analyzer = core_analysis.Analyzer()   # normalization + events, each cell's peaks cached
         self._load_analysis_settings()
         self.current_fig = None
@@ -237,8 +237,8 @@ class VariabilityAnalysisWindow:
             self.project.set_ui("selected_cells", self._selected_sorted())
 
     def _restore_corr_cells(self):
-        """Stage 6's cells as the project was saved with them: the stage 5
-        cells its correlation leaves out stay out."""
+        """Stage 6's cells as the project was saved with them (those of
+        its correlation that are still in stage 5)."""
         rec = self.project.get("correlation") if self.project is not None else None
         if rec is None:
             return
@@ -250,9 +250,7 @@ class VariabilityAnalysisWindow:
             cells = {int(c) for c in cells}
         except (TypeError, ValueError):
             return
-        selected = set(self.selected_clusters)
-        if len(cells) >= 2 and cells <= selected:
-            self._corr_excluded = selected - cells
+        self._corr_included = cells & set(self.selected_clusters)
 
     @property
     def frame_shape(self):
@@ -282,7 +280,7 @@ class VariabilityAnalysisWindow:
         self._analyzer.clear()
         self.detection_info = info
         self.selected_clusters = []
-        self._corr_excluded = set()
+        self._corr_included = set()
         self.cluster_colors = self._generate_cluster_colors(self.cell_id_list)
         self._reset_correlation_results()
         self.update_display()
@@ -360,10 +358,10 @@ class VariabilityAnalysisWindow:
         return sorted(self.selected_clusters)
 
     def _corr_cells(self):
-        """Stage 6's cells: the stage 5 cells (the selection) except those
-        removed in the Signals & Correlation tab, in ID order. Changing
+        """Stage 6's cells: the stage 5 cells (the selection) added in the
+        Signals & Correlation tab (none at first), in ID order. Changing
         them there only changes stage 6, never stage 5."""
-        return [c for c in self._selected_sorted() if c not in self._corr_excluded]
+        return [c for c in self._selected_sorted() if c in self._corr_included]
 
     def _corr_columns(self):
         return [signals.cell_column(c) for c in self._corr_cells()]
@@ -419,7 +417,7 @@ class VariabilityAnalysisWindow:
         """The view: a tab of the main window (or a window, without a
         notebook) with its menus in the tab's bar."""
         self.tab = add_tab(self.notebook, self._title_text(), parent=self.main_window,
-                           on_close=self._on_window_close, geometry="1400x800")
+                           on_close=self._on_window_close, geometry="1400x800", stages=(2, 4))
         self.window = self.tab.frame
         self._create_menu_bar()
 
@@ -986,7 +984,7 @@ class VariabilityAnalysisWindow:
         correlation, so stage 6 is cleared."""
         if not self._auto_signals or self.labels is None or self.img_array is None:
             return
-        self._corr_excluded &= set(self.selected_clusters)   # cells that left stage 5 leave stage 6 too
+        self._corr_included &= set(self.selected_clusters)   # cells that left stage 5 leave stage 6 too
         window_open = self._corr_window_open()
         if not self.selected_clusters:
             self.signals_df = self.norm_df = self.events_df = None
@@ -1189,8 +1187,7 @@ class VariabilityAnalysisWindow:
         previous one."""
         self._close_correlation_window()
         self.corr_tab = add_tab(self.notebook, f"Signals & Correlation - {self.method_name}",
-                                parent=self.window, after=self.window if self.notebook is not None else None,
-                                on_close=self._close_correlation_window)
+                                parent=self.window, on_close=self._close_correlation_window, stages=6)
         self.corr_window = self.corr_tab.frame
         self.corr_highlight = None      # cell ID highlighted in the plot (picked in the Selection list)
         self._corr_selection_ids = []   # cell IDs of the Selection list's rows (after "(all cells)")
@@ -1369,24 +1366,24 @@ class VariabilityAnalysisWindow:
             return
         ids = self._selected_sorted()
         new = {ids[i] for i in self.corr_cells_listbox.curselection()
-               if i < len(ids) and ids[i] in self._corr_excluded}
+               if i < len(ids) and ids[i] not in self._corr_included}
         if not new:
             return
-        self._corr_excluded -= new
+        self._corr_included |= new
         self._corr_selection_changed()
 
     def _corr_add_all(self):
         """Correlate every cell of stage 5."""
-        if not self._corr_window_open() or not self._corr_excluded:
+        if not self._corr_window_open() or len(self._corr_cells()) == len(self.selected_clusters):
             return
-        self._corr_excluded = set()
+        self._corr_included = set(self.selected_clusters)
         self._corr_selection_changed()
 
     def _corr_clear(self):
         """Leave every cell out of stage 6 (stage 5 keeps them)."""
         if not self._corr_window_open() or not self._corr_cells():
             return
-        self._corr_excluded = set(self.selected_clusters)
+        self._corr_included = set()
         self._corr_selection_changed()
 
     def _corr_remove_picked(self):
@@ -1403,7 +1400,7 @@ class VariabilityAnalysisWindow:
         remove = {cid for cid in remove if cid in self._corr_cells()}
         if not remove:
             return
-        self._corr_excluded |= remove
+        self._corr_included -= remove
         self._corr_selection_changed()
 
     def _on_corr_highlight(self, _event=None):

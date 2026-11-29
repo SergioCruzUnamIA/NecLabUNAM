@@ -201,7 +201,7 @@ from neclab_core.validation import ValidationError
 from variability_functions import (show_variability_analysis, get_variability_methods,
                                    open_detection_window, ask_choice, show_warnings)
 from corr_dendo_functions import load_correlation_matrix, plot_time_series
-from ui_tabs import add_tab
+from ui_tabs import add_tab, register_stage_tab
 from cell_signals_view import CellSignalsView
 from multi_xls_helpers import pick_files_and_sheets, load_selected_sheets, common_column_names
 from image_loader import ask_recording_path, load_recording
@@ -528,6 +528,7 @@ class NecLabApp:
         # Tab 1: Image Processing
         self.image_tab = tk.Frame(self.notebook, bg=_C['bg'])
         self.notebook.add(self.image_tab, text="  Image Processing  ")
+        register_stage_tab(self.notebook, self.image_tab, "Image Processing", (0, 1))
         self._create_image_processing_layout()
 
 
@@ -3960,7 +3961,7 @@ class NecLabApp:
     def _new_correlation_matrix_tab(self, title):
         """A tab for a correlation matrix, hidden until it is filled (see
         _show_correlation_matrix_tab)."""
-        return add_tab(self.notebook, title, parent=self.root, hidden=True)
+        return add_tab(self.notebook, title, parent=self.root, hidden=True, stages=6)
 
     def _show_correlation_matrix_tab(self, tab):
         """Show a filled correlation matrix tab in place of the previous

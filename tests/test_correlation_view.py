@@ -70,13 +70,19 @@ def test_stage6_changes_never_reach_stage5(root):
     win.use_selected_clusters()
     assert win._corr_window_open()
 
-    # Cells list: the stage 5 cells; Selection list: "(all cells)" then stage 6's cells (all of them).
+    # Cells list: the stage 5 cells; Selection list: "(all cells)" then stage 6's cells (none at first).
     sel, cells = win.corr_selection_listbox, win.corr_cells_listbox
-    assert sel.get(0) == "(all cells)"
+    assert sel.get(0) == "(all cells)" and sel.size() == 1
+    assert cells.size() == 4 and not any(cells.get(i).endswith("✓") for i in range(4))
+    assert win.current_corr_matrix is None and project.get("correlation") is None
+    signals_rec = project.get("signals")
+    assert signals_rec.params["cells"] == [1, 2, 4, 5]
+
+    win._corr_add_all()
     assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2", "Cell 4", "Cell 5"]
     assert cells.size() == 4 and all(cells.get(i).endswith("✓") for i in range(4))
     assert list(win.current_corr_matrix.columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
-    signals_rec = project.get("signals")
+    assert project.get("signals") is signals_rec
 
     # Removing a cell in the correlation tab changes stage 6 only.
     _pick(sel, 2)                          # Cell 2
@@ -104,23 +110,22 @@ def test_stage6_changes_never_reach_stage5(root):
     assert list(project.data("correlation").columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
     assert project.get("signals") is signals_rec
 
-    # Forward: a change in the detection tab (stage 4 -> 5) reaches stage 6.
-    _pick(sel, 1)                          # Cell 1
-    win._corr_remove_picked()
+    # Forward: a cell selected in the detection tab joins stage 5 (and the Cells list),
+    # not stage 6; a cell deselected there leaves both.
     win.selected_clusters.append(3)
     win.update_selection_list()
     assert project.get("signals").params["cells"] == [1, 2, 3, 4, 5]
-    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 2", "Cell 3", "Cell 4", "Cell 5"]
-    win.selected_clusters.remove(1)        # leaves stage 5, and with it the exclusion
+    assert cells.size() == 5 and not cells.get(2).endswith("✓")
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2", "Cell 4", "Cell 5"]
+    win.selected_clusters.remove(1)
     win.update_selection_list()
-    win.selected_clusters.append(1)
-    win.update_selection_list()
-    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5"]
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 2", "Cell 4", "Cell 5"]
+    assert list(project.data("correlation").columns) == ["cell_2", "cell_4", "cell_5"]
 
     win.clear_selection()
     assert sel.size() == 1 and cells.size() == 0 and win.current_corr_matrix is None
     win.select_all_clusters()
-    assert sel.size() == 6
+    assert cells.size() == 5 and sel.size() == 1
     assert win.corr_fig is not None
     win._on_window_close()
 
@@ -131,6 +136,7 @@ def test_stage6_cells_are_restored_with_the_project(root):
     win, project = _window(root)
     win.select_all_clusters()
     win.use_selected_clusters()
+    win._corr_add_all()
     _pick(win.corr_selection_listbox, 3)   # Cell 3
     win._corr_remove_picked()
     win._on_window_close()
@@ -149,6 +155,9 @@ def test_one_plot_at_a_time_with_the_highlighted_cell(root):
     win, _project = _window(root)
     win.select_all_clusters()
     win.use_selected_clusters()
+    win._corr_add_all()
+    win.corr_labels_var.set(True)
+    win._on_corr_series_option()
 
     for kind in ("Time series", "Correlation matrix", "Distribution of correlations", "Dendrogram"):
         win.corr_plot_var.set(kind)
@@ -186,6 +195,7 @@ def test_stage5_settings_come_from_outside(root):
     win, project = _window(root)
     win.select_all_clusters()
     win.use_selected_clusters()
+    win._corr_add_all()
     assert not hasattr(win, "norm_method_var") and not hasattr(win, "peak_method_var")
     win.apply_settings({**analysis.DEFAULT_SETTINGS, "peak_method": "Peak Caller"})
     assert win.events_df is not None
@@ -199,9 +209,10 @@ def test_stacked_time_series_on_a_shared_scale(root):
     win, _project = _window(root)
     win.select_all_clusters()
     win.use_selected_clusters()
+    win._corr_add_all()
     win.corr_plot_var.set("Time series")
     win._on_corr_plot_kind()
-    win.corr_stack_var.set(True)
+    win.corr_labels_var.set(True)
     win._on_corr_series_option()
 
     ax = win.corr_fig.axes[0]
@@ -235,3 +246,38 @@ def test_stacked_time_series_on_a_shared_scale(root):
     win.use_selected_clusters()
     assert win.corr_stack_var.get() and not win.corr_labels_var.get()
     win._on_window_close()
+
+
+def test_time_series_starts_stacked_without_labels(root):
+    win, _project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+    assert win.corr_stack_var.get() and not win.corr_labels_var.get()
+    win._corr_add_all()
+    ax = win.corr_fig.axes[0]
+    assert ax.get_title() == "" and len(ax.get_yticks()) == 0
+    win._on_window_close()
+
+
+def test_stage_tabs_are_labelled_and_in_stage_order(root):
+    from tkinter import ttk
+    from ui_tabs import add_tab, register_stage_tab
+    notebook = ttk.Notebook(root)
+    first = tk.Frame(notebook)
+    notebook.add(first, text="Image Processing")
+    register_stage_tab(notebook, first, "Image Processing", (0, 1))
+    add_tab(notebook, "Histogram")                       # not a stage: after the stage tabs
+    corr = add_tab(notebook, "Signals & Correlation", stages=6)
+    detection = add_tab(notebook, "Cell Detection", stages=(2, 4))
+    view3d = add_tab(notebook, "3D View", after=detection.frame)   # stays next to its stage tab
+    add_tab(notebook, "Cell Signals", stages=5)
+    names = [notebook.tab(t, "text").strip() for t in notebook.tabs()]
+    assert names == ["Stages 0–1 · Image Processing", "Stages 2–4 · Cell Detection", "3D View",
+                     "Stage 5 · Cell Signals", "Stage 6 · Signals & Correlation", "Histogram"]
+    corr.set_title("Signals & Correlation - Std")
+    assert notebook.tab(corr.frame, "text").strip() == "Stage 6 · Signals & Correlation - Std"
+    detection.close()                    # (closes its 3D views too)
+    view3d.close()
+    add_tab(notebook, "Cell Detection 2", stages=(2, 4))
+    names = [notebook.tab(t, "text").strip() for t in notebook.tabs()]
+    assert names[:2] == ["Stages 0–1 · Image Processing", "Stages 2–4 · Cell Detection 2"]
