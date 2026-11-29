@@ -155,3 +155,45 @@ def test_stage5_settings_come_from_outside(root):
     assert "peak" in win.corr_selection_listbox.get(1)
     assert project.get("signals").params["peak_method"] == "Peak Caller"
     win._on_window_close()
+
+
+def test_stacked_time_series_on_a_shared_scale(root):
+    win, _project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+    win.corr_plot_var.set("Time series")
+    win._on_corr_plot_kind()
+    win.corr_stack_var.set(True)
+    win._on_corr_series_option()
+
+    ax = win.corr_fig.axes[0]
+    lines = [line for line in ax.get_lines() if line.get_label().startswith("Cell ")]
+    assert [line.get_label() for line in lines] == [f"Cell {i}" for i in range(1, 6)]
+    n = len(lines)
+    ranges = []
+    for i, line in enumerate(lines):          # row i (from the top) is [n-1-i, n-i], not touching the next
+        y = np.asarray(line.get_ydata(), dtype=float)
+        assert n - 1 - i < y.min() and y.max() < n - i
+        ranges.append(y.max() - y.min())
+    # Shared scale: the plotted ranges keep the signals' own proportions.
+    data = win.norm_df.to_numpy(dtype=float)
+    own = data.max(axis=0) - data.min(axis=0)
+    np.testing.assert_allclose(np.array(ranges) / max(ranges), own / own.max(), rtol=1e-6)
+    assert [t.get_text() for t in ax.get_yticklabels()] == [f"Cell {i}" for i in range(1, 6)]
+    assert ax.get_title()
+
+    # Labels off: only the signals and the frame numbers.
+    win.corr_labels_var.set(False)
+    win._on_corr_series_option()
+    ax = win.corr_fig.axes[0]
+    assert ax.get_title() == "" and ax.get_xlabel() == "" and ax.get_ylabel() == ""
+    assert len(ax.get_yticks()) == 0 and len(ax.get_xticks()) > 0
+    assert ax.get_legend() is None
+
+    # Options of the time series only; kept when the tab is reopened.
+    win.corr_plot_var.set("Dendrogram")
+    win._on_corr_plot_kind()
+    assert all(str(c.cget("state")) == "disabled" for c in win._corr_series_options)
+    win.use_selected_clusters()
+    assert win.corr_stack_var.get() and not win.corr_labels_var.get()
+    win._on_window_close()

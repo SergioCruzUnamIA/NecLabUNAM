@@ -54,6 +54,16 @@ _TEXT = '#1e293b'
 _SUB = '#64748b'
 _BORDER = '#e2e8f0'
 _CORR_PLOTS = ("Time series", "Correlation matrix", "Distribution of correlations", "Dendrogram")
+_STACK_FILL = 0.8   # stacked time series: the share of its row the largest signal fills
+
+
+def _nice_round(x):
+    """A round value (1, 2 or 5 x 10^k) close to x, for a scale bar."""
+    if not np.isfinite(x) or x <= 0:
+        return 1.0
+    e = 10 ** np.floor(np.log10(x))
+    m = x / e
+    return float((1 if m < 1.5 else 2 if m < 3.5 else 5 if m < 7.5 else 10) * e)
 
 
 def default_threshold_for(name, processed_image):
@@ -174,6 +184,8 @@ class VariabilityAnalysisWindow:
         self.corr_window = None
         self.corr_fig = None             # the correlation tab's figure
         self._corr_plot_kind = _CORR_PLOTS[0]   # the plot it shows (kept when it is reopened)
+        self._corr_stacked = False       # time series: one row per cell (kept when it is reopened)
+        self._corr_show_labels = True    # time series: title, axis labels, legend / cell names
         self._analyzer = core_analysis.Analyzer()   # normalization + events, each cell's peaks cached
         self._load_analysis_settings()
         self.current_fig = None
@@ -1142,6 +1154,8 @@ class VariabilityAnalysisWindow:
         self.corr_show_peaks_var = tk.BooleanVar(value=True)
         self.corr_show_points_var = tk.BooleanVar(value=False)
         self.corr_plot_var = tk.StringVar(value=self._corr_plot_kind)
+        self.corr_stack_var = tk.BooleanVar(value=self._corr_stacked)
+        self.corr_labels_var = tk.BooleanVar(value=self._corr_show_labels)
 
         def build_view(m):
             m.add_checkbutton(label="Show peaks", variable=self.corr_show_peaks_var,
@@ -1249,6 +1263,16 @@ class VariabilityAnalysisWindow:
         plot_box.grid(row=row, column=0, sticky='ew', padx=10, pady=(4, 2))
         plot_box.bind('<<ComboboxSelected>>', lambda e: self._on_corr_plot_kind())
         row += 1
+        # Options of the time series only (greyed out for the other plots).
+        self._corr_series_options = []
+        for text, var in (("Stack signals (one row per cell)", self.corr_stack_var),
+                          ("Show labels", self.corr_labels_var)):
+            check = tk.Checkbutton(side, text=text, variable=var, command=self._on_corr_series_option,
+                                   bg=_PANEL, activebackground=_PANEL, font=('Arial', 9))
+            check.grid(row=row, column=0, sticky='w', padx=10)
+            self._corr_series_options.append(check)
+            row += 1
+        self._update_corr_series_options()
 
         tk.Label(side, text="Normalization and peaks (stage 5) are set in the Cell Signals tab.",
                  bg=_PANEL, fg=_SUB, font=('Arial', 8), justify='left', wraplength=262).grid(
@@ -1335,6 +1359,18 @@ class VariabilityAnalysisWindow:
 
     def _on_corr_plot_kind(self):
         self._corr_plot_kind = self.corr_plot_var.get()
+        self._update_corr_series_options()
+        self._draw_corr_plot()
+
+    def _update_corr_series_options(self):
+        state = 'normal' if self.corr_plot_var.get() == _CORR_PLOTS[0] else 'disabled'
+        for check in self._corr_series_options:
+            check.config(state=state)
+
+    def _on_corr_series_option(self):
+        """'Stack signals' or 'Show labels' was toggled (kept when the tab is reopened)."""
+        self._corr_stacked = bool(self.corr_stack_var.get())
+        self._corr_show_labels = bool(self.corr_labels_var.get())
         self._draw_corr_plot()
 
     def _corr_peak_counts(self):
@@ -1514,18 +1550,45 @@ class VariabilityAnalysisWindow:
         self.corr_canvas.draw_idle()
 
     def _plot_signals(self, ax):
+        """The time series of the selected cells: all on one axis, or, with
+        'Stack signals', one row per cell on a shared scale. 'Show labels'
+        off leaves only the signals and the frame numbers."""
+        stacked = bool(self.corr_stack_var.get())
+        show_labels = bool(self.corr_labels_var.get())
         show_points = bool(self.corr_show_points_var.get())
         points_used = getattr(self, 'lowest_points_used', {}) if show_points else {}
         points_labelled = False
         show_peaks = self.events_df is not None and bool(self.corr_show_peaks_var.get())
         peaks = events.events_by_column(self.events_df, self.norm_df.columns) if show_peaks else {}
         peaks_labelled = False
-        highlight = self._corr_highlight_column(self.norm_df.columns)
-        for col, label in zip(self.norm_df.columns, self.cluster_labels):
-            values = self.norm_df[col].to_numpy()
+        columns = list(self.norm_df.columns)
+        labels = self.cluster_labels
+        n = len(columns)
+        highlight = self._corr_highlight_column(columns)
+        data = self.norm_df.to_numpy(dtype=float)
+        frames = len(self.norm_df)
+
+        # Stacked: row i (from the top) spans [n-1-i, n-i]; each signal starts at
+        # its own minimum, and the largest range of all fills 80% of a row, so
+        # every row has the same scale and no two rows touch.
+        lows = np.nanmin(data, axis=0) if stacked and frames else np.zeros(n)
+        span = float(np.nanmax(data - lows)) if stacked and frames and np.isfinite(data).any() else 0.0
+        if not np.isfinite(span) or span <= 0:
+            span = 1.0
+        scale = _STACK_FILL / span
+
+        def to_plot(i, values):
+            if not stacked:
+                return values
+            return (values - lows[i]) * scale + (n - 1 - i) + (1 - _STACK_FILL) / 2
+
+        for i, (col, label) in enumerate(zip(columns, labels)):
+            values = to_plot(i, data[:, i])
             emphasized = highlight is None or col == highlight
             line, = ax.plot(values, label=label, alpha=0.85 if emphasized else 0.15,
                             linewidth=1.8 if col == highlight else 1.0, zorder=3 if emphasized else 1)
+            if stacked:
+                ax.axhspan(n - 1 - i, n - i, color='#f1f5f9' if i % 2 else 'white', zorder=0)
             if not emphasized:
                 continue
             px = points_used.get(col)
@@ -1538,15 +1601,39 @@ class VariabilityAnalysisWindow:
                 ax.scatter(pk, values[pk], s=45, marker='^', color=line.get_color(), edgecolors='crimson',
                            linewidths=1.0, zorder=5, label=None if peaks_labelled else 'Peaks')
                 peaks_labelled = True
-        title = f'Time Series of Selected Cells ({self.norm_description})'
+
+        units = 'Average Intensity' if self.norm_description == "raw" else 'Normalized value'
+        if stacked:
+            ax.set_ylim(0, n)
+            ax.set_xlim(0, max(frames - 1, 1) * (1.07 if show_labels else 1.0))   # room for the scale bar
+            ax.grid(True, axis='x', alpha=0.3)
+            if show_labels:
+                ax.set_yticks([n - 0.5 - i for i in range(n)])
+                ax.set_yticklabels(labels)
+                if highlight is not None:
+                    tick = ax.get_yticklabels()[columns.index(highlight)]
+                    tick.set_color('crimson')
+                    tick.set_fontweight('bold')
+                bar = _nice_round(span * 0.4)
+                x = max(frames - 1, 1) * 1.015
+                y0 = (1 - _STACK_FILL) / 2
+                ax.plot([x, x], [y0, y0 + bar * scale], color='black', linewidth=2.5, clip_on=False, zorder=6)
+                ax.text(x, y0 + bar * scale / 2, f"  {bar:g}", va='center', ha='left', fontsize=8,
+                        clip_on=False)
+            else:
+                ax.set_yticks([])
+        else:
+            ax.grid(True, alpha=0.3)
+        if not show_labels:
+            return
+        title = (f'Time Series, one row per cell, shared scale ({self.norm_description})' if stacked
+                 else f'Time Series of Selected Cells ({self.norm_description})')
         if self.events_df is not None:
             title += f' - {len(self.events_df)} peaks ({self.analysis_result.settings["peak_method"]})'
         ax.set_title(title, fontsize=10)
         ax.set_xlabel('Frame')
-        ax.set_ylabel('Average Intensity' if self.norm_description == "raw" else 'Normalized value')
-        ax.grid(True, alpha=0.3)
-        n = self.norm_df.shape[1]
-        if n <= 30:
+        ax.set_ylabel(f'{units} (scale bar)' if stacked else units)
+        if not stacked and n <= 30:
             ax.legend(fontsize=7, loc='upper right', ncol=1 if n <= 10 else 2, framealpha=0.8)
 
     @staticmethod
