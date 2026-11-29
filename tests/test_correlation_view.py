@@ -1,6 +1,6 @@
 """Tests for the Signals & Correlation tab (stage 6) of the cell detection
-view: its Cells / Selection lists (kept in sync with the detection tab's
-selection), the highlighted cell and the plot chosen in its Plot list.
+view: its Cells (stage 5) / Selection (stage 6) lists, where a change only
+reaches stage 6, the highlighted cell and the plot chosen in its Plot list.
 They need Tk and a display (e.g. xvfb-run python -m pytest tests) and are
 skipped otherwise. Run with:  python -m pytest tests"""
 
@@ -63,48 +63,86 @@ def _pick(listbox, *indices):
         listbox.selection_set(i)
 
 
-def test_lists_follow_the_selection_both_ways(root):
+def test_stage6_changes_never_reach_stage5(root):
     win, project = _window(root)
-    win.selected_clusters = [1, 2]
+    win.selected_clusters = [1, 2, 4, 5]
     win.update_selection_list()
     win.use_selected_clusters()
     assert win._corr_window_open()
 
-    # Selection list: "(all cells)" then the selected cells; Cells list: every cell.
-    sel = win.corr_selection_listbox
+    # Cells list: the stage 5 cells; Selection list: "(all cells)" then stage 6's cells (all of them).
+    sel, cells = win.corr_selection_listbox, win.corr_cells_listbox
     assert sel.get(0) == "(all cells)"
-    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2"]
-    assert win.corr_cells_listbox.size() == 5
-    assert win.corr_cells_listbox.get(0).endswith("✓")
-    assert not win.corr_cells_listbox.get(2).endswith("✓")
-    assert list(win.current_corr_matrix.columns) == ["cell_1", "cell_2"]
-
-    # Adding from the correlation tab changes the detection tab's selection and stages 5-6.
-    _pick(win.corr_cells_listbox, 3, 4)
-    win._corr_add_picked()
-    assert sorted(win.selected_clusters) == [1, 2, 4, 5]
-    assert win.selected_listbox.size() == 4
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2", "Cell 4", "Cell 5"]
+    assert cells.size() == 4 and all(cells.get(i).endswith("✓") for i in range(4))
     assert list(win.current_corr_matrix.columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
-    assert project.get("signals").params["cells"] == [1, 2, 4, 5]
-    assert list(project.data("correlation").columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+    signals_rec = project.get("signals")
 
-    # Removing the cell picked in the Selection list.
+    # Removing a cell in the correlation tab changes stage 6 only.
     _pick(sel, 2)                          # Cell 2
     win._corr_remove_picked()
-    assert sorted(win.selected_clusters) == [1, 4, 5]
     assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 4", "Cell 5"]
+    assert not cells.get(1).endswith("✓")
+    assert sorted(win.selected_clusters) == [1, 2, 4, 5]
+    assert win.selected_listbox.size() == 4
+    assert project.get("signals") is signals_rec
+    assert project.get("signals").params["cells"] == [1, 2, 4, 5]
+    assert list(win.signals_df.columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+    assert list(project.data("correlation").columns) == ["cell_1", "cell_4", "cell_5"]
+    assert project.get("correlation").params["cells"] == [1, 4, 5]
+    assert project.status("correlation") == "done"
 
-    # A selection change in the detection tab shows up in the correlation tab.
+    # Clear and add back: still stage 6 only.
+    win._corr_clear()
+    assert sel.size() == 1 and win.current_corr_matrix is None
+    assert project.get("correlation") is None
+    assert project.get("signals") is signals_rec and sorted(win.selected_clusters) == [1, 2, 4, 5]
+    _pick(cells, 0, 2)                     # Cells 1 and 4
+    win._corr_add_picked()
+    assert list(project.data("correlation").columns) == ["cell_1", "cell_4"]
+    win._corr_add_all()
+    assert list(project.data("correlation").columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+    assert project.get("signals") is signals_rec
+
+    # Forward: a change in the detection tab (stage 4 -> 5) reaches stage 6.
+    _pick(sel, 1)                          # Cell 1
+    win._corr_remove_picked()
     win.selected_clusters.append(3)
     win.update_selection_list()
-    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 3", "Cell 4", "Cell 5"]
+    assert project.get("signals").params["cells"] == [1, 2, 3, 4, 5]
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 2", "Cell 3", "Cell 4", "Cell 5"]
+    win.selected_clusters.remove(1)        # leaves stage 5, and with it the exclusion
+    win.update_selection_list()
+    win.selected_clusters.append(1)
+    win.update_selection_list()
+    assert [sel.get(i) for i in range(1, sel.size())] == ["Cell 1", "Cell 2", "Cell 3", "Cell 4", "Cell 5"]
 
     win.clear_selection()
-    assert sel.size() == 1 and win.current_corr_matrix is None
+    assert sel.size() == 1 and cells.size() == 0 and win.current_corr_matrix is None
     win.select_all_clusters()
     assert sel.size() == 6
     assert win.corr_fig is not None
     win._on_window_close()
+
+
+def test_stage6_cells_are_restored_with_the_project(root):
+    from tkinter import ttk
+    from variability_functions import open_detection_window
+    win, project = _window(root)
+    win.select_all_clusters()
+    win.use_selected_clusters()
+    _pick(win.corr_selection_listbox, 3)   # Cell 3
+    win._corr_remove_picked()
+    win._on_window_close()
+
+    notebook = ttk.Notebook(root)
+    stack, labels = _recording_and_cells()
+    again = open_detection_window(root, stack=stack, labels=labels, project=project, notebook=notebook,
+                                  restore={"selected": project.ui["selected_cells"]})
+    assert sorted(again.selected_clusters) == [1, 2, 3, 4, 5]
+    assert again._corr_cells() == [1, 2, 4, 5]
+    assert list(project.data("correlation").columns) == ["cell_1", "cell_2", "cell_4", "cell_5"]
+    again._on_window_close()
 
 
 def test_one_plot_at_a_time_with_the_highlighted_cell(root):
